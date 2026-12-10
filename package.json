@@ -1,0 +1,17 @@
+{
+  "name": "ai-export-lead-agent",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "cd client && npm install && npm run build",
+    "vercel-build": "cd client && npm run build"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "csv-parse": "^5.5.6",
+    "csv-stringify": "^6.5.1",
+    "express": "^4.22.3",
+    "serverless-http": "^3.2.0",
+    "sql.js": "^1.10.3"
+  }
+}
