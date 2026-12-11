@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { api } from '../api';
+import { api, getAuthToken, setAuthToken, clearAuthToken } from '../api';
 import type { AppSettings } from '../types';
-import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette } from 'lucide-react';
+import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield } from 'lucide-react';
 
 export default function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -18,6 +18,8 @@ export default function Settings() {
     industry_keywords: '',
     ai_email_style: 'Professional',
   });
+  const [apiToken, setApiToken] = useState(getAuthToken());
+  const [tokenSavedMsg, setTokenSavedMsg] = useState('');
   const [originalApiKeyConfigured, setOriginalApiKeyConfigured] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -209,6 +211,58 @@ export default function Settings() {
               placeholder="RV Parts Distributors, RV Parts Importers, RV Manufacturers"
             />
           </div>
+        </div>
+      </div>
+
+      {/* API Auth Token */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
+          <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
+            <Shield size={20} className="text-green-600" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-800">API Access Token</h3>
+            <p className="text-xs text-slate-500">Bearer token required to call the API. Stored locally in your browser session only.</p>
+          </div>
+        </div>
+        <div className="p-5 space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Auth Token (Bearer)</label>
+            <input
+              type="password"
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+              placeholder="Enter your API token..."
+              className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
+            />
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => {
+                if (apiToken.trim()) {
+                  setAuthToken(apiToken.trim());
+                  setTokenSavedMsg('✅ Token saved');
+                } else {
+                  clearAuthToken();
+                  setTokenSavedMsg('Token cleared');
+                }
+                setTimeout(() => setTokenSavedMsg(''), 3000);
+              }}
+              className="px-4 py-2 bg-slate-800 text-white rounded-lg text-sm font-medium hover:bg-slate-900"
+            >
+              Save Token
+            </button>
+            {apiToken && (
+              <button
+                onClick={() => { setApiToken(''); clearAuthToken(); setTokenSavedMsg('Token cleared'); setTimeout(() => setTokenSavedMsg(''), 3000); }}
+                className="px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-medium hover:bg-red-100"
+              >
+                Clear
+              </button>
+            )}
+            {tokenSavedMsg && <span className="text-sm text-green-600">{tokenSavedMsg}</span>}
+          </div>
+          <p className="text-xs text-slate-400">💡 This is the token your backend expects (set via Vercel env <code className="bg-slate-100 px-1 rounded">AUTH_TOKEN</code>). Without it, all API calls return 401.</p>
         </div>
       </div>
 
