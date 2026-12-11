@@ -2,6 +2,8 @@
 // Runtime: V8 Isolate (global fetch, no Node builtins)
 export const config = { runtime: 'edge' };
 
+import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
+
 // ============================================================
 // 0. VERCEL KV ADAPTER (REST API, zero deps)
 // ============================================================
@@ -17,9 +19,67 @@ function getKVConfig() {
   return { url: url.replace(/\/$/, ''), token, enabled: !!(url && token) };
 }
 
+// ============================================================
+// 0b. VERCEL BLOB ADAPTER (private store, OIDC auth via SDK)
+// ============================================================
+// KV is Marketplace-only now; this project uses a private Blob store instead.
+// BLOB_STORE_ID is auto-injected and the SDK authenticates via VERCEL_OIDC_TOKEN,
+// so no read-write token has to be configured by hand.
+function getBlobConfig() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  const storeId = env.BLOB_STORE_ID || '';
+  const rwToken = env.BLOB_READ_WRITE_TOKEN || '';
+  return { storeId, rwToken, enabled: !!(storeId || rwToken) };
+}
+
+// Logical key -> blob pathname (':' is not pathname friendly, use '~')
+function blobPathOf(key) {
+  return 'aila/' + String(key).replace(/:/g, '~') + '.json';
+}
+function isBlobPath(k) { return String(k).startsWith('aila/'); }
+
+function storageDriver() {
+  if (getKVConfig().enabled) return 'kv';
+  if (getBlobConfig().enabled) return 'blob';
+  return 'memory';
+}
+
+async function blobRead(pathname) {
+  try {
+    const res = await blobGet(pathname, { access: 'private', useCache: false });
+    if (!res || res.statusCode !== 200) return null;
+    const text = await new Response(res.stream).text();
+    try { return JSON.parse(text); } catch { return text; }
+  } catch { return null; }
+}
+
+async function blobWrite(pathname, value) {
+  await blobPut(pathname, JSON.stringify(value), {
+    access: 'private',
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    cacheControlMaxAge: 0,
+    contentType: 'application/json',
+  });
+}
+
+async function blobListAll(prefix) {
+  const out = [];
+  let cursor;
+  for (let i = 0; i < 6; i++) {
+    const page = await blobList({ prefix, cursor, limit: 1000 });
+    out.push(...(page.blobs || []));
+    if (!page.hasMore || !page.cursor) break;
+    cursor = page.cursor;
+  }
+  return out;
+}
+
 async function kvGet(key) {
+  const driver = storageDriver();
+  if (driver === 'blob') return await blobRead(isBlobPath(key) ? key : blobPathOf(key));
+  if (driver !== 'kv') return null;
   const cfg = getKVConfig();
-  if (!cfg.enabled) return null;
   const r = await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
     headers: { Authorization: `Bearer ${cfg.token}` }
   });
@@ -30,8 +90,10 @@ async function kvGet(key) {
 }
 
 async function kvSet(key, value) {
+  const driver = storageDriver();
+  if (driver === 'blob') return await blobWrite(blobPathOf(key), value);
+  if (driver !== 'kv') return;
   const cfg = getKVConfig();
-  if (!cfg.enabled) return;
   await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
     method: 'PUT',
     headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
@@ -40,8 +102,14 @@ async function kvSet(key, value) {
 }
 
 async function kvDel(key) {
+  const driver = storageDriver();
+  if (driver === 'blob') {
+    const p = isBlobPath(key) ? key : blobPathOf(key);
+    try { await blobDel(p); } catch { /* already gone */ }
+    return;
+  }
+  if (driver !== 'kv') return;
   const cfg = getKVConfig();
-  if (!cfg.enabled) return;
   await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${cfg.token}` }
@@ -49,8 +117,13 @@ async function kvDel(key) {
 }
 
 async function kvScan(prefix) {
+  const driver = storageDriver();
+  if (driver === 'blob') {
+    const blobs = await blobListAll('aila/' + String(prefix).replace(/:/g, '~'));
+    return blobs.map(b => b.pathname);
+  }
+  if (driver !== 'kv') return [];
   const cfg = getKVConfig();
-  if (!cfg.enabled) return [];
   const r = await fetch(`${cfg.url}?prefix=${encodeURIComponent(prefix)}&count=1000`, {
     headers: { Authorization: `Bearer ${cfg.token}` }
   });
@@ -77,7 +150,8 @@ const KV_KEYS = {
 };
 
 const store = {
-  async isKV() { return getKVConfig().enabled; },
+  async isKV() { return storageDriver() !== 'memory'; },
+  driver() { return storageDriver(); },
 
   // ---- Settings ----
   async initDefaultSettings() {
@@ -247,7 +321,7 @@ const MEM_RATE = {};  // { "ip:key": [timestamp, ...] }
 async function rateLimit(ip, bucket) {
   const cfg = RATE_LIMITS[bucket] || RATE_LIMITS.general;
   const key = `rl:${ip}:${bucket}`;
-  const isKV = await store.isKV();
+  const isKV = getKVConfig().enabled;  // atomic INCR only exists on Redis; Blob mode uses memory counters
 
   if (isKV) {
     try {
@@ -664,12 +738,29 @@ export default async function handler(request) {
   try {
     // ---- Root ----
     if (path === '/api' && request.method === 'GET') {
-      const kv = await store.isKV();
+      const driver = store.driver();
       const tokens = await getValidTokens();
+      // Storage health probe: real read of the settings key, timed.
+      let storageConnected = false;
+      let storageLatencyMs = null;
+      let storageError = null;
+      const t0 = Date.now();
+      try {
+        const probe = await kvGet('settings');
+        storageConnected = !!probe;
+        storageLatencyMs = Date.now() - t0;
+      } catch (e) {
+        storageError = String(e && e.message || e);
+        storageLatencyMs = Date.now() - t0;
+      }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.1.0',
+        name: 'AI Export Lead Agent API', version: '2.2.0',
         vercel: true,
-        storage: kv ? 'vercel_kv' : 'memory',
+        storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
+        storage_mode: driver,
+        storage_connected: storageConnected,
+        storage_latency_ms: storageLatencyMs,
+        storage_error: storageError,
         mock_mode: await ai.isMockMode(),
         auth_enabled: tokens.length > 0,
         rate_limit: bucket === 'ai_heavy' ? RATE_LIMITS.ai_heavy : RATE_LIMITS.general,
@@ -688,7 +779,8 @@ export default async function handler(request) {
         } else { masked[k] = v; }
       }
       masked.is_mock_mode = await ai.isMockMode();
-      masked.storage = (await store.isKV()) ? 'vercel_kv' : 'memory';
+      const _d = store.driver();
+      masked.storage = _d === 'kv' ? 'vercel_kv' : (_d === 'blob' ? 'vercel_blob' : 'memory');
       return json({ success: true, data: masked });
     }
 
