@@ -1,5 +1,6 @@
 // AI Export Lead Agent — Vercel Edge Function
 // Runtime: V8 Isolate (no Node.js builtins, but global fetch() available)
+export const config = { runtime: 'edge' };
 
 // ============================================================
 // 1. MEMORY STORE (pure JS, no DB)

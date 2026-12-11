@@ -1,7 +1,4 @@
 {
-  "functions": {
-    "api/index.js": { "runtime": "edge" }
-  },
   "buildCommand": "cd client && npm run build",
   "outputDirectory": "client/dist",
   "rewrites": [
