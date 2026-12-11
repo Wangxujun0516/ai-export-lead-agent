@@ -219,8 +219,14 @@ const store = {
   }
 };
 
-// init on cold start (loads settings from KV)
-await store.initDefaultSettings();
+// Lazy init on first request (avoids top-level await which breaks Vercel CJS compile)
+let _initialized = false;
+async function ensureInit() {
+  if (!_initialized) {
+    await store.initDefaultSettings();
+    _initialized = true;
+  }
+}
 
 // ============================================================
 // 2. AI SERVICE
@@ -526,6 +532,9 @@ export default async function handler(request) {
   if (!['GET','POST','PUT','DELETE'].includes(request.method)) {
     return json({ success: false, error: 'Method not allowed' }, 405);
   }
+
+  // Lazy init store (settings + sequences)
+  await ensureInit();
 
   const url = new URL(request.url);
   const path = url.pathname;
