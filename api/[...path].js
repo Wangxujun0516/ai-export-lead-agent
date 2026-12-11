@@ -693,7 +693,34 @@ function csv(text, filename) {
   return new Response(text, { status: 200, headers: { ...cors(), 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } });
 }
 
-export default async function handler(request) {
+export default async function vercelHandler(req, res) {
+  // Vercel Node.js runtime passes (IncomingMessage, ServerResponse).
+  // Adapt to a Web Request, reuse the shared logic, then write the Response back.
+  const proto = (req.headers && req.headers['x-forwarded-proto']) || 'https';
+  const host = (req.headers && req.headers.host) || 'localhost';
+  const url = new URL(req.url, `${proto}://${host}`);
+
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers || {})) {
+    if (Array.isArray(v)) v.forEach(x => headers.append(k, x));
+    else if (v != null) headers.set(k, String(v));
+  }
+
+  let body;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    body = chunks.length ? Buffer.concat(chunks) : undefined;
+  }
+
+  const webRes = await handleWeb(new Request(url.toString(), { method: req.method, headers, body }));
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((v, k) => { try { res.setHeader(k, v); } catch { /* noop */ } });
+  const buf = Buffer.from(await webRes.arrayBuffer());
+  res.end(buf);
+}
+
+async function handleWeb(request) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors() });
   if (!['GET','POST','PUT','DELETE'].includes(request.method)) {
     return json({ success: false, error: 'Method not allowed' }, 405);
