@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api';
 import type { AppSettings } from '../types';
-import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle } from 'lucide-react';
+import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette } from 'lucide-react';
 
 export default function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -13,9 +13,15 @@ export default function Settings() {
     product_description: '',
     target_markets: '',
     target_company_types: '',
+    product_keywords: '',
+    importer_keywords: '',
+    industry_keywords: '',
+    ai_email_style: 'Professional',
   });
   const [originalApiKeyConfigured, setOriginalApiKeyConfigured] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -31,11 +37,15 @@ export default function Settings() {
         setForm({
           api_base_url: res.data.api_base_url || '',
           api_model: res.data.api_model || '',
-          api_key: '', // Don't load existing key
+          api_key: '',
           product_name: res.data.product_name || '',
           product_description: res.data.product_description || '',
           target_markets: res.data.target_markets || '',
           target_company_types: res.data.target_company_types || '',
+          product_keywords: res.data.product_keywords || '',
+          importer_keywords: res.data.importer_keywords || '',
+          industry_keywords: res.data.industry_keywords || '',
+          ai_email_style: res.data.ai_email_style || 'Professional',
         });
       }
     } catch (err) {
@@ -52,9 +62,12 @@ export default function Settings() {
         product_description: form.product_description,
         target_markets: form.target_markets,
         target_company_types: form.target_company_types,
+        product_keywords: form.product_keywords,
+        importer_keywords: form.importer_keywords,
+        industry_keywords: form.industry_keywords,
+        ai_email_style: form.ai_email_style,
       };
       
-      // Only update AI settings if they're filled out
       if (form.api_base_url.trim()) updateData.api_base_url = form.api_base_url.trim();
       if (form.api_model.trim()) updateData.api_model = form.api_model.trim();
       if (form.api_key.trim() && !form.api_key.includes('****')) updateData.api_key = form.api_key.trim();
@@ -67,6 +80,23 @@ export default function Settings() {
       setMessage({ type: 'error', text: err.message });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleTestConnection() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res: any = await api.testConnection();
+      if (res.success && res.data?.success) {
+        setTestResult({ success: true, message: `✅ Connected! Model: ${res.data.model}, Latency: ${res.data.latency_ms}ms` });
+      } else {
+        setTestResult({ success: false, message: `❌ Failed: ${res.data?.error || res.error || 'Unknown'}` });
+      }
+    } catch (err: any) {
+      setTestResult({ success: false, message: `❌ Error: ${err.message}` });
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -234,6 +264,95 @@ export default function Settings() {
               />
             </div>
             <p className="text-xs text-slate-500 mt-1">🔒 Your API Key is stored securely on the server and never sent to the browser.</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Test Connection */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5">
+        <h4 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
+          <Zap size={16} className="text-amber-600" />
+          Test AI Connection
+        </h4>
+        <p className="text-xs text-slate-500 mb-3">Send a quick ping to your configured AI model to verify API key, endpoint, and network connectivity.</p>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={handleTestConnection}
+            disabled={testing}
+            className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-200 disabled:opacity-50 flex items-center gap-2"
+          >
+            {testing ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
+            {testing ? 'Testing...' : 'Test Connection Now'}
+          </button>
+          {testResult && (
+            <span className={`text-sm ${testResult.success ? 'text-green-600' : 'text-red-600'}`}>
+              {testResult.message}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* AI Email Style */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
+          <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+            <Palette size={20} className="text-orange-600" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-800">Email Writing Style</h3>
+            <p className="text-xs text-slate-500">Choose how your development emails should sound</p>
+          </div>
+        </div>
+        <div className="p-5">
+          <select
+            value={form.ai_email_style}
+            onChange={(e) => updateField('ai_email_style', e.target.value)}
+            className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="Professional">Professional — formal, traditional B2B tone</option>
+            <option value="Concise">Concise — short, direct, no fluff</option>
+            <option value="Consultative">Consultative — advisor-style, problem-solution focused</option>
+            <option value="Friendly">Friendly — warmer, more conversational</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Scoring Keywords */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200">
+          <h3 className="font-semibold text-slate-800">Scoring Keywords</h3>
+          <p className="text-xs text-slate-500">Comma-separated keywords used in lead scoring. Adapt when switching products/industries.</p>
+        </div>
+        <div className="p-5 space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Product Match (30 pts)</label>
+            <input
+              type="text"
+              value={form.product_keywords}
+              onChange={(e) => updateField('product_keywords', e.target.value)}
+              placeholder="leveling,hydraulic,rv,trailer..."
+              className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Importer/Distributor (25 pts)</label>
+            <input
+              type="text"
+              value={form.importer_keywords}
+              onChange={(e) => updateField('importer_keywords', e.target.value)}
+              placeholder="importer,distributor,wholesale..."
+              className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Industry Relevance (20 pts)</label>
+            <input
+              type="text"
+              value={form.industry_keywords}
+              onChange={(e) => updateField('industry_keywords', e.target.value)}
+              placeholder="rv,trailer,automotive..."
+              className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
+            />
           </div>
         </div>
       </div>

@@ -1,75 +1,238 @@
 // AI Export Lead Agent — Vercel Edge Function
-// Runtime: V8 Isolate (no Node.js builtins, but global fetch() available)
+// Runtime: V8 Isolate (global fetch, no Node builtins)
 export const config = { runtime: 'edge' };
 
 // ============================================================
-// 1. MEMORY STORE (pure JS, no DB)
+// 0. VERCEL KV ADAPTER (REST API, zero deps)
 // ============================================================
-const store = {
-  leads: [],
-  lead_analysis: [],
-  email_drafts: [],
-  follow_up_records: [],
-  settings: {},
-  _seq: { leads: 0, lead_analysis: 0, email_drafts: 0, follow_up_records: 0 },
+// Vercel auto-injects these env vars when KV is bound to the project:
+//   KV_REST_API_URL  e.g. https://xxx-redis.upstash.io
+//   KV_REST_API_TOKEN
+// If missing, store falls back to in-memory (dev-only, resets on cold start).
 
-  initDefaultSettings() {
-    if (!this.settings.product_name) {
-      const fromEnv = (typeof globalThis.process !== 'undefined' && globalThis.process.env) || {};
-      this.settings = {
-        product_name: fromEnv.PRODUCT_NAME || 'RV Hydraulic Leveling System',
+function getKVConfig() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  const url = env.KV_REST_API_URL || '';
+  const token = env.KV_REST_API_TOKEN || '';
+  return { url: url.replace(/\/$/, ''), token, enabled: !!(url && token) };
+}
+
+async function kvGet(key) {
+  const cfg = getKVConfig();
+  if (!cfg.enabled) return null;
+  const r = await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` }
+  });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`KV GET ${key} failed: ${r.status}`);
+  const text = await r.text();
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+async function kvSet(key, value) {
+  const cfg = getKVConfig();
+  if (!cfg.enabled) return;
+  await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(value)
+  });
+}
+
+async function kvDel(key) {
+  const cfg = getKVConfig();
+  if (!cfg.enabled) return;
+  await fetch(`${cfg.url}/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${cfg.token}` }
+  });
+}
+
+async function kvScan(prefix) {
+  const cfg = getKVConfig();
+  if (!cfg.enabled) return [];
+  const r = await fetch(`${cfg.url}?prefix=${encodeURIComponent(prefix)}&count=1000`, {
+    headers: { Authorization: `Bearer ${cfg.token}` }
+  });
+  if (!r.ok) return [];
+  const data = await r.json();
+  return (data.results || []).map(x => x.key);
+}
+
+// ============================================================
+// 1. STORE — async, dual-mode (KV or memory)
+// ============================================================
+const MEM = {
+  leads: [], lead_analysis: [], email_drafts: [], follow_up_records: [],
+  settings: null,
+  seq: { leads: 0, lead_analysis: 0, email_drafts: 0, follow_up_records: 0 }
+};
+
+const KV_KEYS = {
+  leads: 'leads', seq_leads: 'seq_leads',
+  analysis: 'analysis', seq_analysis: 'seq_analysis',
+  emails: 'emails', seq_emails: 'seq_emails',
+  followups: 'followups', seq_followups: 'seq_followups',
+  settings: 'settings'
+};
+
+const store = {
+  async isKV() { return getKVConfig().enabled; },
+
+  // ---- Settings ----
+  async initDefaultSettings() {
+    let s;
+    if (await this.isKV()) {
+      s = await kvGet(KV_KEYS.settings);
+    } else {
+      s = MEM.settings;
+    }
+    if (!s || !s.product_name) {
+      const env = (typeof process !== 'undefined' && process.env) || {};
+      const def = {
+        product_name: env.PRODUCT_NAME || 'RV Hydraulic Leveling System',
         product_description: 'Automatic leveling system for RVs and trailers. Electric over hydraulic design, 12V DC, wireless remote control.',
         target_markets: 'United States,Canada,Australia,United Kingdom,Germany',
         target_company_types: 'RV Parts Distributors,RV Parts Importers,RV Manufacturers,Trailer Parts Distributors,RV Component Wholesalers',
-        api_base_url: fromEnv.API_BASE_URL || 'https://api.deepseek.com/v1',
-        api_model: fromEnv.API_MODEL || 'deepseek-chat',
-        api_key: fromEnv.API_KEY || ''
+        // Keywords for scoring (configurable, not hardcoded RV)
+        product_keywords: 'leveling,hydraulic,rv,trailer,jack,stabilizer,lift,auto-level,self-level',
+        importer_keywords: 'importer,distributor,wholesale,dealer,supply,parts,trading,sourcing,supplier',
+        industry_keywords: 'rv,trailer,camper,motorhome,recreational,automotive,vehicle,marine',
+        ai_email_style: 'Professional',
+        api_base_url: env.API_BASE_URL || 'https://api.deepseek.com/v1',
+        api_model: env.API_MODEL || 'deepseek-chat',
+        api_key: env.API_KEY || ''
       };
+      if (await this.isKV()) await kvSet(KV_KEYS.settings, def);
+      else MEM.settings = def;
     }
   },
 
-  nextId(table) { return ++this._seq[table]; },
-  insert(table, row) {
-    const id = this.nextId(table);
+  async getAllSettings() {
+    if (await this.isKV()) return await kvGet(KV_KEYS.settings) || {};
+    return { ...(MEM.settings || {}) };
+  },
+
+  async updateSetting(k, v) {
+    const s = await this.getAllSettings();
+    s[k] = v;
+    if (await this.isKV()) await kvSet(KV_KEYS.settings, s);
+    else MEM.settings = s;
+  },
+
+  // ---- Sequences ----
+  async nextId(table) {
+    if (await this.isKV()) {
+      const key = 'seq_' + table;
+      const cur = (await kvGet(key)) || 0;
+      const next = cur + 1;
+      await kvSet(key, next);
+      return next;
+    }
+    return ++MEM.seq[table];
+  },
+
+  // ---- Insert ----
+  async insert(table, row) {
+    const id = await this.nextId(table);
     const now = new Date().toISOString();
     const full = { id, created_at: now, updated_at: now, ...row };
-    this[table].push(full);
+    if (await this.isKV()) {
+      const key = `${table.slice(0,-1)}:${id}`;  // lead:1, analysis:1, etc.
+      await kvSet(key, full);
+    } else {
+      MEM[table].push(full);
+    }
     return id;
   },
-  findAll(table, filter) {
-    return filter ? this[table].filter(filter) : [...this[table]];
+
+  // ---- Find ----
+  async findAll(table, filter) {
+    if (await this.isKV()) {
+      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
+      const prefix = prefixMap[table];
+      const keys = await kvScan(prefix);
+      const results = [];
+      for (const k of keys) {
+        const v = await kvGet(k);
+        if (v) results.push(v);
+      }
+      return filter ? results.filter(filter) : results;
+    }
+    return filter ? MEM[table].filter(filter) : [...MEM[table]];
   },
-  findOne(table, filter) {
-    return this[table].find(filter);
+
+  async findOne(table, filter) {
+    const all = await this.findAll(table);
+    return all.find(filter);
   },
-  update(table, id, patches) {
-    const rows = this[table];
-    const i = rows.findIndex(r => r.id === id);
-    if (i >= 0) {
-      rows[i] = { ...rows[i], ...patches, updated_at: new Date().toISOString() };
+
+  // ---- Update ----
+  async update(table, id, patches) {
+    const all = await this.findAll(table);
+    const i = all.findIndex(r => r.id === id);
+    if (i < 0) return;
+    const merged = { ...all[i], ...patches, updated_at: new Date().toISOString() };
+    if (await this.isKV()) {
+      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
+      await kvSet(prefixMap[table] + id, merged);
+    } else {
+      MEM[table][i] = merged;
     }
   },
-  remove(table, id) {
-    this[table] = this[table].filter(r => r.id !== id);
+
+  // ---- Remove ----
+  async remove(table, id) {
+    if (await this.isKV()) {
+      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
+      await kvDel(prefixMap[table] + id);
+    } else {
+      MEM[table] = MEM[table].filter(r => r.id !== id);
+    }
   },
-  clear(table) { this[table] = []; },
-  getAllSettings() { return { ...this.settings }; },
-  updateSetting(k, v) { this.settings[k] = v; }
+
+  // ---- Cascade delete lead + all children ----
+  async deleteLeadCascade(leadId) {
+    if (await this.isKV()) {
+      const allAnalysis = await kvScan('analysis:');
+      const allEmails = await kvScan('email:');
+      const allFollowups = await kvScan('followup:');
+      for (const k of allAnalysis) {
+        const v = await kvGet(k);
+        if (v && v.lead_id === leadId) await kvDel(k);
+      }
+      for (const k of allEmails) {
+        const v = await kvGet(k);
+        if (v && v.lead_id === leadId) await kvDel(k);
+      }
+      for (const k of allFollowups) {
+        const v = await kvGet(k);
+        if (v && v.lead_id === leadId) await kvDel(k);
+      }
+      await kvDel('lead:' + leadId);
+    } else {
+      MEM.lead_analysis = MEM.lead_analysis.filter(r => r.lead_id !== leadId);
+      MEM.email_drafts = MEM.email_drafts.filter(r => r.lead_id !== leadId);
+      MEM.follow_up_records = MEM.follow_up_records.filter(r => r.lead_id !== leadId);
+      MEM.leads = MEM.leads.filter(r => r.id !== leadId);
+    }
+  }
 };
 
-store.initDefaultSettings();
+// init on cold start (loads settings from KV)
+await store.initDefaultSettings();
 
 // ============================================================
 // 2. AI SERVICE
 // ============================================================
 const ai = {
-  isMockMode() {
-    const s = store.settings;
+  async isMockMode() {
+    const s = await store.getAllSettings();
     return !(s.api_key && s.api_key.trim().length > 0);
   },
 
   async callRealAI(systemPrompt, userPrompt, jsonSchema) {
-    const s = store.settings;
+    const s = await store.getAllSettings();
     const url = `${s.api_base_url.replace(/\/$/, '')}/chat/completions`;
     const messages = [
       { role: 'system', content: systemPrompt },
@@ -94,40 +257,61 @@ const ai = {
     });
     if (!resp.ok) {
       const txt = await resp.text();
-      throw new Error(`AI API ${resp.status}: ${txt.slice(0, 200)}`);
+      throw new Error(`AI API ${resp.status}: ${txt.slice(0, 300)}`);
     }
     const data = await resp.json();
     return data.choices?.[0]?.message?.content || '';
   },
 
-  // -------- Lead Score (rule-based, 100 pts) --------
-  calculateScore(lead) {
+  async testConnection() {
+    const s = await store.getAllSettings();
+    const url = `${s.api_base_url.replace(/\/$/, '')}/chat/completions`;
+    const start = Date.now();
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${s.api_key}`
+      },
+      body: JSON.stringify({
+        model: s.api_model,
+        messages: [{ role: 'user', content: 'Reply with just: OK' }],
+        max_tokens: 10, temperature: 0
+      })
+    });
+    const elapsed = Date.now() - start;
+    if (!resp.ok) {
+      const txt = await resp.text();
+      return { success: false, status: resp.status, error: txt.slice(0, 200), latency_ms: elapsed };
+    }
+    return { success: true, model: s.api_model, latency_ms: elapsed };
+  },
+
+  // -------- Lead Score (rule-based, 100 pts, keywords from settings) --------
+  async calculateScore(lead) {
+    const s = await store.getAllSettings();
+    const kws = (s.product_keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+    const ikws = (s.importer_keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+    const akws = (s.industry_keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+
     let pm = 0, ie = 0, ir = 0, ciq = 0, cia = 0;
     const t = (lead.target_product || '').toLowerCase();
     const ct = (lead.company_type || '').toLowerCase();
     const kn = (lead.known_info || '').toLowerCase();
     const w = (lead.website || '').toLowerCase();
     const allText = `${t} ${ct} ${kn} ${w}`;
-    const productKeywords = ['leveling', 'hydraulic', 'rv', 'trailer', 'jack', 'stabilizer'];
-    const importerKeywords = ['importer', 'distributor', 'wholesale', 'dealer', 'supply', 'parts', 'trading'];
-    const industryKeywords = ['rv', 'trailer', 'camper', 'motorhome', 'recreational', 'automotive'];
 
-    // Product Match (30)
-    productKeywords.forEach(k => { if (allText.includes(k)) pm += 6; });
+    kws.forEach(k => { if (allText.includes(k)) pm += Math.floor(30 / Math.max(kws.length, 1)); });
     pm = Math.min(pm, 30);
-    // Importer/Distributor Evidence (25)
-    importerKeywords.forEach(k => { if (allText.includes(k)) ie += 8; });
+    ikws.forEach(k => { if (allText.includes(k)) ie += Math.floor(25 / Math.max(ikws.length, 1)); });
     ie = Math.min(ie, 25);
-    // Industry Relevance (20)
-    industryKeywords.forEach(k => { if (allText.includes(k)) ir += 7; });
+    akws.forEach(k => { if (allText.includes(k)) ir += Math.floor(20 / Math.max(akws.length, 1)); });
     ir = Math.min(ir, 20);
-    // Company Info Quality (15)
     if (lead.company_name) ciq += 5;
     if (lead.website) ciq += 5;
     if (lead.country) ciq += 3;
     if (lead.company_type) ciq += 2;
     ciq = Math.min(ciq, 15);
-    // Contact Info (10)
     if (lead.contact_name) cia += 4;
     if (lead.contact_email) cia += 6;
     cia = Math.min(cia, 10);
@@ -139,11 +323,21 @@ const ai = {
 
   // -------- Real AI Analysis --------
   async realAnalyzeLead(lead) {
-    const prod = store.settings.product_name;
+    const s = await store.getAllSettings();
+    const prod = s.product_name;
     const sys = `You are a careful B2B export researcher for Chinese factory selling "${prod}". 
 You NEVER fabricate facts. You distinguish clearly between: (user_provided), (verified_with_source), (ai_inference), (unknown).
 Do NOT claim a company is an importer/distributor/real buyer unless you have clear evidence from the user's input.
-If website is provided and mentions the target product, note it as "potential competitor" risk flag.`;
+If website is provided and mentions the target product, note it as "potential competitor" risk flag.
+
+For score_breakdown, return a JSON object with exactly these keys and integer scores (max value each):
+{
+  "product_match": { "score": 0-30, "max": 30, "reason": "..." },
+  "importer_evidence": { "score": 0-25, "max": 25, "reason": "..." },
+  "industry_relevance": { "score": 0-20, "max": 20, "reason": "..." },
+  "info_quality": { "score": 0-15, "max": 15, "reason": "..." },
+  "contact_availability": { "score": 0-10, "max": 10, "reason": "..." }
+}`;
     const user = `Analyze this potential customer:
 Company Name: ${lead.company_name}
 Website: ${lead.website || '(not provided)'}
@@ -165,18 +359,17 @@ Source URL: ${lead.source_url || '(not provided)'}`;
         unknown_information: { type: "string" },
         risk_flags: { type: "string" },
         recommended_next_action: { type: "string" },
+        missing_info: { type: "string" },
         score_breakdown: { type: "object" }
-      }
+      },
+      required: ["company_profile", "business_model", "company_type_assessment",
+        "product_relevance", "potential_buyer_fit", "verified_evidence",
+        "unknown_information", "risk_flags", "recommended_next_action", "score_breakdown"]
     };
 
     let content = await this.callRealAI(sys, user, schema);
-    try {
-      content = JSON.parse(content.replace(/^```json\s*/, '').replace(/```\s*$/, ''));
-    } catch {
-      // Try extract JSON
-      const m = content.match(/\{[\s\S]*\}/);
-      if (m) { try { content = JSON.parse(m[0]); } catch { content = { raw: String(content) }; } }
-    }
+    try { content = JSON.parse(content.replace(/^```json\s*/, '').replace(/```\s*$/, '')); }
+    catch { const m = content.match(/\{[\s\S]*\}/); if (m) content = JSON.parse(m[0]); }
 
     return {
       is_mock: false,
@@ -189,11 +382,11 @@ Source URL: ${lead.source_url || '(not provided)'}`;
       unknown_information: content.unknown_information || '',
       risk_flags: content.risk_flags || '',
       recommended_next_action: content.recommended_next_action || '',
+      missing_info: content.missing_info || '',
       score_breakdown: content.score_breakdown ? JSON.stringify(content.score_breakdown) : ''
     };
   },
 
-  // -------- Mock Analysis (rule-based) --------
   mockAnalyzeLead(lead) {
     const hasWebsite = !!lead.website;
     const isRV = (lead.target_product + lead.company_type + lead.known_info).toLowerCase().includes('rv');
@@ -208,13 +401,15 @@ Source URL: ${lead.source_url || '(not provided)'}`;
       unknown_information: 'Contact person, procurement structure, current suppliers, annual volume.',
       risk_flags: isRV ? 'May be a competitor if they manufacture leveling products.' : 'No major flags yet.',
       recommended_next_action: 'Visit website → verify they import/distribute → find contact → send first email.',
+      missing_info: 'Contact email, company size, import history, product catalog.',
       score_breakdown: ''
     };
   },
 
   // -------- Real AI Email Generation --------
-  async realGenerateEmails(lead, analysisObj) {
-    const prod = store.settings.product_name;
+  async realGenerateEmails(lead, analysisObj, style = 'Professional') {
+    const s = await store.getAllSettings();
+    const prod = s.product_name;
     const sys = `You are writing concise, low-pressure B2B cold emails from a Chinese factory.
 Rules:
 - Never claim past cooperation. Never fabricate buyer needs.
@@ -223,7 +418,8 @@ Rules:
 - Do NOT use excessive marketing language.
 - If company looks like competitor, mention potential OEM/private-label option or sourcing component parts instead.
 - Subject lines: clear, specific, under 50 chars.
-- Do NOT include "Best regards" or signature placeholders.`;
+- Do NOT include "Best regards" or signature placeholders.
+- Email style: ${style}.`;
 
     const user = `Target product: ${prod}
 Customer: ${lead.company_name} (${lead.country || 'unknown'})
@@ -241,9 +437,9 @@ Generate 3 emails:
     const schema = {
       type: "object",
       properties: {
-        first_contact: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } } },
-        followup_1: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } } },
-        followup_2: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } } }
+        first_contact: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } }, required: ["subject", "body"] },
+        followup_1: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } }, required: ["subject", "body"] },
+        followup_2: { type: "object", properties: { subject: { type: "string" }, body: { type: "string" } }, required: ["subject", "body"] }
       },
       required: ["first_contact", "followup_1", "followup_2"]
     };
@@ -260,29 +456,22 @@ Generate 3 emails:
     ];
   },
 
-  // -------- Mock Email Generation --------
   mockGenerateEmails(lead) {
-    const prod = store.settings.product_name;
+    const prod = MEM.settings.product_name;
     const name = lead.company_name;
-    const subject1 = `Your source for ${prod} from China factory`;
-    const body1 = `Hi there,\n\nI hope this email finds you well.\n\nI represent a Chinese factory specializing in ${prod}. We design and ship globally, with quality control in-house and OEM/private-label available.\n\nGiven your company's focus in ${lead.country || 'your market'}, I thought this product could be worth a quick look. Would you like me to send a product datasheet and FOB quotation?\n\nBest,\nExport Team\n[Company] | [Website]`;
-
-    const subject2 = `Quick follow-up — ${prod} quote for ${name}`;
-    const body2 = `Hi,\n\nJust circling back on my previous email regarding our ${prod}.\n\nIf you've had a moment to review, I'd be happy to send a free sample or a wholesale price summary. No obligation.\n\nLet me know if this makes sense for your business.\n\nBest,\nExport Team`;
-
-    const subject3 = `${prod} — value reminders & pricing sheet`;
-    const body3 = `Hi again,\n\nTwo more days and I wanted to keep this brief.\n\nOur ${prod} products are currently seeing strong demand from RV parts distributors in North America and Europe. Key specs: 12V DC, wireless remote, 6-month warranty.\n\nIf you're evaluating suppliers for 2026 inventory, let me send our standard price sheet.\n\nThanks for your time,\nExport Team`;
-
     return [
-      { email_type: 'First Contact', subject: subject1, content: body1, is_mock: true },
-      { email_type: 'Follow-up #1', subject: subject2, content: body2, is_mock: true },
-      { email_type: 'Follow-up #2', subject: subject3, content: body3, is_mock: true }
+      { email_type: 'First Contact', subject: `Your source for ${prod} from China factory`,
+        content: `Hi there,\n\nI hope this email finds you well.\n\nI represent a Chinese factory specializing in ${prod}. We design and ship globally, with quality control in-house and OEM/private-label available.\n\nGiven your company's focus in ${lead.country || 'your market'}, I thought this product could be worth a quick look. Would you like me to send a product datasheet and FOB quotation?\n\nBest,\nExport Team\n[Company] | [Website]`, is_mock: true },
+      { email_type: 'Follow-up #1', subject: `Quick follow-up — ${prod} quote for ${name}`,
+        content: `Hi,\n\nJust circling back on my previous email regarding our ${prod}.\n\nIf you've had a moment to review, I'd be happy to send a free sample or a wholesale price summary. No obligation.\n\nLet me know if this makes sense for your business.\n\nBest,\nExport Team`, is_mock: true },
+      { email_type: 'Follow-up #2', subject: `${prod} — value reminders & pricing sheet`,
+        content: `Hi again,\n\nTwo more days and I wanted to keep this brief.\n\nOur ${prod} products are currently seeing strong demand from distributors in North America and Europe. Key specs: 12V DC, wireless remote, 6-month warranty.\n\nIf you're evaluating suppliers, let me send our standard price sheet.\n\nThanks for your time,\nExport Team`, is_mock: true }
     ];
   }
 };
 
 // ============================================================
-// 3. SIMPLE CSV PARSER / STRINGIFY (inline, no deps)
+// 3. CSV UTILITIES (inline, zero deps)
 // ============================================================
 function parseCSV(text) {
   const lines = text.replace(/^\ufeff/, '').split(/\r?\n/).filter(l => l.trim());
@@ -332,21 +521,9 @@ function csv(text, filename) {
   return new Response(text, { status: 200, headers: { ...cors(), 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } });
 }
 
-function matchPath(pattern, actual) {
-  const p1 = pattern.split('/').filter(Boolean);
-  const p2 = actual.split('/').filter(Boolean);
-  if (p1.length !== p2.length) return null;
-  const params = {};
-  for (let i = 0; i < p1.length; i++) {
-    if (p1[i].startsWith(':')) params[p1[i].slice(1)] = p2[i];
-    else if (p1[i] !== p2[i]) return null;
-  }
-  return params;
-}
-
 export default async function handler(request) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors() });
-  if (request.method !== 'GET' && request.method !== 'POST' && request.method !== 'PUT' && request.method !== 'DELETE') {
+  if (!['GET','POST','PUT','DELETE'].includes(request.method)) {
     return json({ success: false, error: 'Method not allowed' }, 405);
   }
 
@@ -362,15 +539,18 @@ export default async function handler(request) {
   try {
     // ---- Root ----
     if (path === '/api' && request.method === 'GET') {
+      const kv = await store.isKV();
       return json({
-        name: 'AI Export Lead Agent API', version: '1.0.0',
-        vercel: true, mock_mode: ai.isMockMode()
+        name: 'AI Export Lead Agent API', version: '2.0.0',
+        vercel: true,
+        storage: kv ? 'vercel_kv' : 'memory',
+        mock_mode: await ai.isMockMode()
       });
     }
 
     // ---- Settings ----
     if (path === '/api/settings' && request.method === 'GET') {
-      const s = store.getAllSettings();
+      const s = await store.getAllSettings();
       const masked = {};
       for (const [k, v] of Object.entries(s)) {
         if (k === 'api_key') {
@@ -378,24 +558,37 @@ export default async function handler(request) {
           if (v && v.length) masked.api_key = v.substring(0, 4) + '****';
         } else { masked[k] = v; }
       }
-      masked.is_mock_mode = ai.isMockMode();
+      masked.is_mock_mode = await ai.isMockMode();
+      masked.storage = (await store.isKV()) ? 'vercel_kv' : 'memory';
       return json({ success: true, data: masked });
     }
 
     if (path === '/api/settings' && request.method === 'PUT') {
-      const allowed = ['api_base_url', 'api_model', 'api_key', 'product_name', 'product_description', 'target_markets', 'target_company_types'];
+      const allowed = ['api_base_url', 'api_model', 'api_key', 'product_name', 'product_description',
+        'target_markets', 'target_company_types', 'product_keywords', 'importer_keywords',
+        'industry_keywords', 'ai_email_style'];
       for (const [k, v] of Object.entries(body || {})) {
         if (!allowed.includes(k)) continue;
         if (k === 'api_key') {
-          if (typeof v === 'string' && !v.includes('****') && v.trim()) store.updateSetting(k, v.trim());
-        } else store.updateSetting(k, String(v));
+          if (typeof v === 'string' && !v.includes('****') && v.trim()) await store.updateSetting(k, v.trim());
+        } else await store.updateSetting(k, String(v));
       }
       return json({ success: true, message: 'Settings updated' });
     }
 
+    // NEW: Test AI connection
+    if (path === '/api/settings/test-connection' && request.method === 'POST') {
+      try {
+        const result = await ai.testConnection();
+        return json({ success: true, data: result });
+      } catch (err) {
+        return json({ success: false, error: String(err.message || err) }, 500);
+      }
+    }
+
     // ---- Stats ----
     if (path === '/api/settings/stats/overview' && request.method === 'GET') {
-      const all = store.findAll('leads');
+      const all = await store.findAll('leads');
       const total = all.length;
       const activeStatus = ['Contacted','Replied','Quoted','Negotiating','Won'];
       const countryDist = {}, statusDist = {};
@@ -418,7 +611,7 @@ export default async function handler(request) {
 
     // ---- Leads ----
     if (path === '/api/leads' && request.method === 'GET') {
-      let all = store.findAll('leads');
+      let all = await store.findAll('leads');
       const search = q('search'), country = q('country'), grade = q('grade'), status = q('status');
       const page = parseInt(q('page') || '1'), perPage = parseInt(q('per_page') || '20');
       if (search) {
@@ -439,88 +632,68 @@ export default async function handler(request) {
     if (path === '/api/leads' && request.method === 'POST') {
       const { company_name, website='', country='', company_type='', target_product='', known_info='', source_url='', contact_name='', contact_email='', notes='' } = body || {};
       if (!company_name) return json({ success: false, error: 'Company name required' }, 400);
-      const dup = store.findOne('leads', l => l.company_name === company_name || (website && l.website === website));
+      const dup = await store.findOne('leads', l => l.company_name === company_name || (website && l.website === website));
       if (dup) return json({ success: false, error: 'Duplicate lead', existing: dup }, 409);
-      const { score, grade } = ai.calculateScore({ company_name, website, country, company_type, target_product, known_info, contact_name, contact_email });
-      const id = store.insert('leads', { company_name, website, country, company_type, target_product, known_info, source_url, contact_name, contact_email, notes, lead_score: score, lead_grade: grade, lead_status: 'New' });
-      return json({ success: true, data: store.findOne('leads', l => l.id === id) });
+      const { score, grade } = await ai.calculateScore({ company_name, website, country, company_type, target_product, known_info, contact_name, contact_email });
+      const id = await store.insert('leads', { company_name, website, country, company_type, target_product, known_info, source_url, contact_name, contact_email, notes, lead_score: score, lead_grade: grade, lead_status: 'New' });
+      return json({ success: true, data: await store.findOne('leads', l => l.id === id) });
     }
 
-    const idOrAction = path.split('/').filter(Boolean).slice(2).join('/');
-
-    // /api/leads/:id
-    let params;
-    if (idOrAction.startsWith('leads/')) {
-      // won't happen
-    }
-
-    if (!path.match(/^\/api\/leads\/[^/]+/)) {
-      // handled above
-    } else {
+    if (path.match(/^\/api\/leads\/([^/]+)(?:\/(.+))?$/)) {
       const m = path.match(/^\/api\/leads\/([^/]+)(?:\/(.+))?$/);
-      if (m) {
-        const leadId = parseInt(m[1]);
-        const sub = m[2];
+      const leadId = parseInt(m[1]);
+      const sub = m[2];
 
-        // GET /api/leads/:id
-        if (request.method === 'GET' && !sub) {
-          const lead = store.findOne('leads', l => l.id === leadId);
-          if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
-          const analysis = store.findAll('lead_analysis', a => a.lead_id === leadId).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''))[0];
-          const emails = store.findAll('email_drafts', e => e.lead_id === leadId).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
-          const followups = store.findAll('follow_up_records', f => f.lead_id === leadId).sort((a,b) => (b.followup_date||'').localeCompare(a.followup_date||''));
-          return json({ success: true, data: { ...lead, analysis, emails, followups } });
-        }
+      if (request.method === 'GET' && !sub) {
+        const lead = await store.findOne('leads', l => l.id === leadId);
+        if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
+        const analysis = (await store.findAll('lead_analysis', a => a.lead_id === leadId)).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''))[0];
+        const emails = (await store.findAll('email_drafts', e => e.lead_id === leadId)).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
+        const followups = (await store.findAll('follow_up_records', f => f.lead_id === leadId)).sort((a,b) => (b.followup_date||'').localeCompare(a.followup_date||''));
+        return json({ success: true, data: { ...lead, analysis, emails, followups } });
+      }
 
-        // PUT /api/leads/:id
-        if (request.method === 'PUT' && !sub) {
-          const lead = store.findOne('leads', l => l.id === leadId);
-          if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
-          const allowed = ['company_name','website','country','company_type','target_product','known_info','source_url','contact_name','contact_email','lead_status','lead_score','lead_grade','notes','next_action','next_followup_date'];
-          const updates = {};
-          for (const [k, v] of Object.entries(body || {})) if (allowed.includes(k)) updates[k] = v === undefined ? null : v;
-          if (!updates.lead_score) {
-            const merged = { ...lead, ...updates };
-            const { score, grade } = ai.calculateScore(merged);
-            updates.lead_score = score; updates.lead_grade = grade;
-          }
-          store.update('leads', leadId, updates);
-          return json({ success: true, data: store.findOne('leads', l => l.id === leadId) });
+      if (request.method === 'PUT' && !sub) {
+        const lead = await store.findOne('leads', l => l.id === leadId);
+        if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
+        const allowed = ['company_name','website','country','company_type','target_product','known_info','source_url','contact_name','contact_email','lead_status','lead_score','lead_grade','notes','next_action','next_followup_date'];
+        const updates = {};
+        for (const [k, v] of Object.entries(body || {})) if (allowed.includes(k)) updates[k] = v === undefined ? null : v;
+        if (updates.lead_score === undefined || !updates.lead_score) {
+          const merged = { ...lead, ...updates };
+          const { score, grade } = await ai.calculateScore(merged);
+          updates.lead_score = score; updates.lead_grade = grade;
         }
+        await store.update('leads', leadId, updates);
+        return json({ success: true, data: await store.findOne('leads', l => l.id === leadId) });
+      }
 
-        // DELETE /api/leads/:id
-        if (request.method === 'DELETE' && !sub) {
-          store.lead_analysis = store.lead_analysis.filter(r => r.lead_id !== leadId);
-          store.email_drafts = store.email_drafts.filter(r => r.lead_id !== leadId);
-          store.follow_up_records = store.follow_up_records.filter(r => r.lead_id !== leadId);
-          store.remove('leads', leadId);
-          return json({ success: true });
-        }
+      if (request.method === 'DELETE' && !sub) {
+        await store.deleteLeadCascade(leadId);
+        return json({ success: true });
+      }
 
-        // POST /api/leads/:id/recalculate-score
-        if (request.method === 'POST' && sub === 'recalculate-score') {
-          const lead = store.findOne('leads', l => l.id === leadId);
-          if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
-          const { score, grade } = ai.calculateScore(lead);
-          store.update('leads', leadId, { lead_score: score, lead_grade: grade });
-          return json({ success: true, data: store.findOne('leads', l => l.id === leadId) });
-        }
+      if (request.method === 'POST' && sub === 'recalculate-score') {
+        const lead = await store.findOne('leads', l => l.id === leadId);
+        if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
+        const { score, grade } = await ai.calculateScore(lead);
+        await store.update('leads', leadId, { lead_score: score, lead_grade: grade });
+        return json({ success: true, data: await store.findOne('leads', l => l.id === leadId) });
+      }
 
-        // POST /api/leads/:id/followup
-        if (request.method === 'POST' && sub === 'followup') {
-          const { action, content = '' } = body || {};
-          if (!action) return json({ success: false, error: 'Action required' }, 400);
-          const fuId = store.insert('follow_up_records', { lead_id: leadId, action, content, followup_date: new Date().toISOString() });
-          const lower = action.toLowerCase();
-          let newStatus = null;
-          if (lower.includes('contacted')) newStatus = 'Contacted';
-          else if (lower.includes('replied')) newStatus = 'Replied';
-          else if (lower.includes('quoted')) newStatus = 'Quoted';
-          else if (lower.includes('won')) newStatus = 'Won';
-          else if (lower.includes('lost')) newStatus = 'Lost';
-          if (newStatus) store.update('leads', leadId, { lead_status: newStatus });
-          return json({ success: true, data: store.findOne('follow_up_records', f => f.id === fuId) });
-        }
+      if (request.method === 'POST' && sub === 'followup') {
+        const { action, content = '' } = body || {};
+        if (!action) return json({ success: false, error: 'Action required' }, 400);
+        const fuId = await store.insert('follow_up_records', { lead_id: leadId, action, content, followup_date: new Date().toISOString() });
+        const lower = action.toLowerCase();
+        let newStatus = null;
+        if (lower.includes('contacted')) newStatus = 'Contacted';
+        else if (lower.includes('replied')) newStatus = 'Replied';
+        else if (lower.includes('quoted')) newStatus = 'Quoted';
+        else if (lower.includes('won')) newStatus = 'Won';
+        else if (lower.includes('lost')) newStatus = 'Lost';
+        if (newStatus) await store.update('leads', leadId, { lead_status: newStatus });
+        return json({ success: true, data: await store.findOne('follow_up_records', f => f.id === fuId) });
       }
     }
 
@@ -534,10 +707,10 @@ export default async function handler(request) {
         const cn = record.company_name || record.CompanyName || record['Company Name'];
         if (!cn) { results.errors.push('Row missing company_name'); continue; }
         const website = record.website || record.Website || '';
-        const dup = store.findOne('leads', l => l.company_name === cn || (website && l.website === website));
+        const dup = await store.findOne('leads', l => l.company_name === cn || (website && l.website === website));
         if (dup) { results.duplicates++; continue; }
-        const { score, grade } = ai.calculateScore(record);
-        store.insert('leads', {
+        const { score, grade } = await ai.calculateScore(record);
+        await store.insert('leads', {
           company_name: cn, website,
           country: record.country || record.Country || '',
           company_type: record.company_type || record.CompanyType || '',
@@ -556,7 +729,7 @@ export default async function handler(request) {
 
     // GET /api/leads/export/csv
     if (path === '/api/leads/export/csv' && request.method === 'GET') {
-      const leads = store.findAll('leads');
+      const leads = await store.findAll('leads');
       const data = leads.map(l => ({
         'Lead ID': l.id, 'Company Name': l.company_name, 'Website': l.website,
         'Country': l.country, 'Company Type': l.company_type, 'Target Product': l.target_product,
@@ -574,27 +747,30 @@ export default async function handler(request) {
     if (aMatch) {
       const leadId = parseInt(aMatch[1]);
       if (request.method === 'POST') {
-        const lead = store.findOne('leads', l => l.id === leadId);
+        const lead = await store.findOne('leads', l => l.id === leadId);
         if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
-        let analysis, isMock = true;
-        if (!ai.isMockMode()) {
+        let analysis, isMock = true, realError = null;
+        const mock = () => { analysis = ai.mockAnalyzeLead(lead); };
+        if (!await ai.isMockMode()) {
           try { analysis = await ai.realAnalyzeLead(lead); isMock = false; }
-          catch { analysis = ai.mockAnalyzeLead(lead); }
-        } else analysis = ai.mockAnalyzeLead(lead);
-        const id = store.insert('lead_analysis', { lead_id: leadId, ...analysis });
+          catch (e) { realError = String(e.message || e); mock(); }
+        } else mock();
+        const id = await store.insert('lead_analysis', { lead_id: leadId, ...analysis });
         if (!isMock && analysis.score_breakdown) {
           try {
             const sb = JSON.parse(analysis.score_breakdown);
-            const total = Object.values(sb).reduce((s,d)=>s+(d.score||0),0);
+            const total = Object.values(sb).reduce((s,d)=>s+(Number(d.score)||0),0);
             const score = Math.min(Math.max(total, 0), 100);
             const grade = score >= 80 ? 'A' : score >= 60 ? 'B' : 'C';
-            store.update('leads', leadId, { lead_score: score, lead_grade: grade, lead_status: 'Researching' });
-          } catch { store.update('leads', leadId, { lead_status: 'Researching' }); }
-        } else store.update('leads', leadId, { lead_status: 'Researching' });
-        return json({ success: true, data: store.findOne('lead_analysis', a => a.id === id), mode: isMock ? 'Mock' : 'Real AI' });
+            await store.update('leads', leadId, { lead_score: score, lead_grade: grade, lead_status: 'Researching' });
+          } catch { await store.update('leads', leadId, { lead_status: 'Researching' }); }
+        } else await store.update('leads', leadId, { lead_status: 'Researching' });
+        const respData = await store.findOne('lead_analysis', a => a.id === id);
+        if (realError) respData._ai_error = realError;
+        return json({ success: true, data: respData, mode: isMock ? 'Mock' : 'Real AI' });
       }
       if (request.method === 'GET') {
-        const analyses = store.findAll('lead_analysis', a => a.lead_id === leadId).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
+        const analyses = (await store.findAll('lead_analysis', a => a.lead_id === leadId)).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
         return json({ success: true, data: analyses });
       }
     }
@@ -603,35 +779,38 @@ export default async function handler(request) {
     const eMatchGen = path.match(/^\/api\/email\/generate\/(.+)$/);
     if (eMatchGen && request.method === 'POST') {
       const leadId = parseInt(eMatchGen[1]);
-      const lead = store.findOne('leads', l => l.id === leadId);
+      const lead = await store.findOne('leads', l => l.id === leadId);
       if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
-      const analysis = store.findAll('lead_analysis', a => a.lead_id === leadId).sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||''))[0];
-      let emails, isMock = true;
-      if (!ai.isMockMode()) {
+      const analysis = (await store.findAll('lead_analysis', a => a.lead_id === leadId)).sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||''))[0];
+      const s = await store.getAllSettings();
+      const style = (body && body.style) || s.ai_email_style || 'Professional';
+      let emails, isMock = true, realError = null;
+      if (!await ai.isMockMode()) {
         try {
           const obj = analysis ? { potential_buyer_fit: analysis.potential_buyer_fit, risk_flags: analysis.risk_flags, recommended_next_action: analysis.recommended_next_action } : null;
-          emails = await ai.realGenerateEmails(lead, obj); isMock = false;
-        } catch { emails = ai.mockGenerateEmails(lead); }
+          emails = await ai.realGenerateEmails(lead, obj, style); isMock = false;
+        } catch (e) { realError = String(e.message || e); emails = ai.mockGenerateEmails(lead); }
       } else emails = ai.mockGenerateEmails(lead);
-      return json({ success: true, data: emails, mode: isMock ? 'Mock' : 'Real AI' });
+      const out = { success: true, data: emails, mode: isMock ? 'Mock' : 'Real AI' };
+      if (realError) out.ai_error = realError;
+      return json(out);
     }
 
     if (path === '/api/email/save' && request.method === 'POST') {
       const { lead_id, email_type, subject, content } = body || {};
       if (!lead_id || !email_type || !subject || !content) return json({ success: false, error: 'Missing fields' }, 400);
-      const id = store.insert('email_drafts', { lead_id, email_type, subject, content, is_saved: 1 });
-      store.update('leads', lead_id, { email_subject: subject, email_content: content });
-      return json({ success: true, data: store.findOne('email_drafts', d => d.id === id) });
+      const id = await store.insert('email_drafts', { lead_id, email_type, subject, content, is_saved: 1 });
+      await store.update('leads', lead_id, { email_subject: subject, email_content: content });
+      return json({ success: true, data: await store.findOne('email_drafts', d => d.id === id) });
     }
 
     const eMatch = path.match(/^\/api\/email\/(.+)$/);
     if (eMatch && request.method === 'GET') {
       const id = parseInt(eMatch[1]);
-      const drafts = store.findAll('email_drafts', d => d.lead_id === id).sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||''));
+      const drafts = (await store.findAll('email_drafts', d => d.lead_id === id)).sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||''));
       return json({ success: true, data: drafts });
     }
 
-    // 404
     return json({ success: false, error: `Not found: ${request.method} ${path}` }, 404);
 
   } catch (err) {

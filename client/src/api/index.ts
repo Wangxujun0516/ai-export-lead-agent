@@ -44,12 +44,13 @@ export const api = {
   getAnalysis: (leadId: number) => request(`/analysis/${leadId}`),
   
   // Email
-  generateEmails: (leadId: number) => request(`/email/generate/${leadId}`, { method: 'POST' }),
+  generateEmails: (leadId: number, style?: string) => request(`/email/generate/${leadId}`, { method: 'POST', body: JSON.stringify({ style }) }),
   saveEmail: (data: any) => request('/email/save', { method: 'POST', body: JSON.stringify(data) }),
   getEmails: (leadId: number) => request(`/email/${leadId}`),
   
   // Settings
   getSettings: () => request('/settings'),
   updateSettings: (data: any) => request('/settings', { method: 'PUT', body: JSON.stringify(data) }),
+  testConnection: () => request('/settings/test-connection', { method: 'POST' }),
   getStats: () => request('/settings/stats/overview'),
 };
