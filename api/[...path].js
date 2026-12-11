@@ -149,6 +149,30 @@ const KV_KEYS = {
   settings: 'settings'
 };
 
+const PREFIX = {
+  leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:'
+};
+
+// Blob list() is eventually consistent (new writes can lag seconds), so entity
+// reads never rely on it: each table keeps an explicit id index written at a
+// fixed pathname, and reads use useCache:false → strongly consistent.
+async function readIndex(table) {
+  const ids = await kvGet('index_' + table);
+  if (Array.isArray(ids)) return ids;
+  const scanned = await kvScan(PREFIX[table]);   // seed on first run / migration
+  const seeded = [];
+  for (const p of scanned) {
+    const base = String(p).startsWith('aila/') ? String(p).slice(5) : String(p);
+    const raw = base.replace(/\.json$/, '').replace(/~/g, ':');
+    const n = Number(raw.split(':').pop());
+    if (Number.isFinite(n)) seeded.push(n);
+  }
+  seeded.sort((a, b) => a - b);
+  await kvSet('index_' + table, seeded);
+  return seeded;
+}
+async function writeIndex(table, ids) { await kvSet('index_' + table, ids); }
+
 const store = {
   async isKV() { return storageDriver() !== 'memory'; },
   driver() { return storageDriver(); },
@@ -212,8 +236,9 @@ const store = {
     const now = new Date().toISOString();
     const full = { id, created_at: now, updated_at: now, ...row };
     if (await this.isKV()) {
-      const key = `${table.slice(0,-1)}:${id}`;  // lead:1, analysis:1, etc.
-      await kvSet(key, full);
+      await kvSet(PREFIX[table] + id, full);
+      const ids = await readIndex(table);
+      if (!ids.includes(id)) { ids.push(id); await writeIndex(table, ids); }
     } else {
       MEM[table].push(full);
     }
@@ -223,15 +248,13 @@ const store = {
   // ---- Find ----
   async findAll(table, filter) {
     if (await this.isKV()) {
-      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
-      const prefix = prefixMap[table];
-      const keys = await kvScan(prefix);
-      const results = [];
-      for (const k of keys) {
-        const v = await kvGet(k);
-        if (v) results.push(v);
+      const ids = await readIndex(table);
+      const rows = [];
+      for (let i = 0; i < ids.length; i += 20) {
+        const chunk = await Promise.all(ids.slice(i, i + 20).map(id => kvGet(PREFIX[table] + id)));
+        rows.push(...chunk.filter(Boolean));
       }
-      return filter ? results.filter(filter) : results;
+      return filter ? rows.filter(filter) : rows;
     }
     return filter ? MEM[table].filter(filter) : [...MEM[table]];
   },
@@ -248,8 +271,7 @@ const store = {
     if (i < 0) return;
     const merged = { ...all[i], ...patches, updated_at: new Date().toISOString() };
     if (await this.isKV()) {
-      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
-      await kvSet(prefixMap[table] + id, merged);
+      await kvSet(PREFIX[table] + id, merged);
     } else {
       MEM[table][i] = merged;
     }
@@ -258,8 +280,9 @@ const store = {
   // ---- Remove ----
   async remove(table, id) {
     if (await this.isKV()) {
-      const prefixMap = { leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:' };
-      await kvDel(prefixMap[table] + id);
+      await kvDel(PREFIX[table] + id);
+      const ids = await readIndex(table);
+      await writeIndex(table, ids.filter(x => x !== id));
     } else {
       MEM[table] = MEM[table].filter(r => r.id !== id);
     }
@@ -268,22 +291,11 @@ const store = {
   // ---- Cascade delete lead + all children ----
   async deleteLeadCascade(leadId) {
     if (await this.isKV()) {
-      const allAnalysis = await kvScan('analysis:');
-      const allEmails = await kvScan('email:');
-      const allFollowups = await kvScan('followup:');
-      for (const k of allAnalysis) {
-        const v = await kvGet(k);
-        if (v && v.lead_id === leadId) await kvDel(k);
+      for (const table of ['lead_analysis', 'email_drafts', 'follow_up_records']) {
+        const rows = await this.findAll(table, r => r.lead_id === leadId);
+        for (const r of rows) await this.remove(table, r.id);
       }
-      for (const k of allEmails) {
-        const v = await kvGet(k);
-        if (v && v.lead_id === leadId) await kvDel(k);
-      }
-      for (const k of allFollowups) {
-        const v = await kvGet(k);
-        if (v && v.lead_id === leadId) await kvDel(k);
-      }
-      await kvDel('lead:' + leadId);
+      await this.remove('leads', leadId);
     } else {
       MEM.lead_analysis = MEM.lead_analysis.filter(r => r.lead_id !== leadId);
       MEM.email_drafts = MEM.email_drafts.filter(r => r.lead_id !== leadId);
