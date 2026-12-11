@@ -229,6 +229,98 @@ async function ensureInit() {
 }
 
 // ============================================================
+// 1.5 RATE LIMIT (KV INCR + memory fallback)
+// ============================================================
+// Sliding window counter via KV REST API INCR + EXPIRE
+// Rate limits (per IP per window):
+//   - General API:       60 req / 60s
+//   - AI Analysis:        10 req / 60s  (costs money)
+//   - Email Generation:   10 req / 60s  (costs money)
+const RATE_LIMITS = {
+  general:   { limit: 60, windowSec: 60 },
+  ai_heavy:  { limit: 10, windowSec: 60 }  // analysis + email
+};
+
+// In-memory fallback counters (when KV not configured)
+const MEM_RATE = {};  // { "ip:key": [timestamp, ...] }
+
+async function rateLimit(ip, bucket) {
+  const cfg = RATE_LIMITS[bucket] || RATE_LIMITS.general;
+  const key = `rl:${ip}:${bucket}`;
+  const isKV = await store.isKV();
+
+  if (isKV) {
+    try {
+      const storeKV = getKVConfig();
+      // INCR — atomically increment, returns new value
+      const incR = await fetch(`${storeKV.url}/INCR/${encodeURIComponent(key)}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${storeKV.token}` }
+      });
+      if (incR.ok) {
+        const count = parseInt(await incR.text(), 10);
+        // Set expiry only on first increment
+        if (count === 1) {
+          await fetch(`${storeKV.url}/EXPIRE/${encodeURIComponent(key)}/${cfg.windowSec}`, {
+            method: 'POST', headers: { Authorization: `Bearer ${storeKV.token}` }
+          });
+        }
+        const remaining = cfg.limit - count;
+        if (remaining < 0) {
+          const ttlR = await fetch(`${storeKV.url}/TTL/${encodeURIComponent(key)}`, {
+            headers: { Authorization: `Bearer ${storeKV.token}` }
+          });
+          const retryAfter = await ttlR.text();
+          return { allowed: false, remaining: 0, retryAfterSec: Math.max(1, parseInt(retryAfter, 10) || cfg.windowSec) };
+        }
+        return { allowed: true, remaining, retryAfterSec: cfg.windowSec };
+      }
+    } catch { /* KV rate limit failed → fail open (don't block legitimate traffic) */ }
+  }
+
+  // Memory fallback
+  const now = Date.now();
+  const cutoff = now - cfg.windowSec * 1000;
+  MEM_RATE[key] = (MEM_RATE[key] || []).filter(t => t > cutoff);
+  if (MEM_RATE[key].length >= cfg.limit) {
+    const oldest = MEM_RATE[key][0];
+    return { allowed: false, remaining: 0, retryAfterSec: Math.max(1, Math.ceil((oldest + cfg.windowSec * 1000 - now) / 1000)) };
+  }
+  MEM_RATE[key].push(now);
+  return { allowed: true, remaining: cfg.limit - MEM_RATE[key].length, retryAfterSec: cfg.windowSec };
+}
+
+function getClientIP(request) {
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) return xff.split(',')[0].trim();
+  const real = request.headers.get('x-real-ip');
+  if (real) return real.trim();
+  return 'unknown';
+}
+
+// ============================================================
+// 1.6 AUTH (Bearer Token)
+// ============================================================
+// Valid tokens come from Vercel env var AUTH_TOKEN (comma-separated for rotation)
+// Or from KV key "auth_tokens" (JSON array)
+let _authTokens = null;
+async function getValidTokens() {
+  if (_authTokens) return _authTokens;
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  const envList = (env.AUTH_TOKEN || '').split(',').map(t => t.trim()).filter(Boolean);
+  const isKV = await store.isKV();
+  let kvList = [];
+  if (isKV) {
+    try {
+      const t = await kvGet('auth_tokens');
+      if (Array.isArray(t)) kvList = t.filter(Boolean);
+    } catch { /* noop */ }
+  }
+  _authTokens = [...new Set([...envList, ...kvList])];
+  return _authTokens;
+}
+function resetAuthCache() { _authTokens = null; }
+
+// ============================================================
 // 2. AI SERVICE
 // ============================================================
 const ai = {
@@ -538,6 +630,30 @@ export default async function handler(request) {
 
   const url = new URL(request.url);
   const path = url.pathname;
+  const ip = getClientIP(request);
+
+  // ---- Auth check (skip for public root + static assets) ----
+  const authSkipPaths = ['/api'];  // root is public for health check
+  if (!authSkipPaths.includes(path)) {
+    const tokens = await getValidTokens();
+    if (tokens.length > 0) {
+      const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
+      const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+      if (!token || !tokens.includes(token)) {
+        return json({ success: false, error: 'Unauthorized', hint: 'Missing or invalid Bearer token' }, 401, { 'WWW-Authenticate': 'Bearer realm="api"' });
+      }
+    }
+    // If no AUTH_TOKEN configured → auth disabled (dev mode, but warning logged)
+  }
+
+  // ---- Rate Limit ----
+  const isAIHeavy = path.match(/\/api\/(analysis|email\/generate)/);
+  const bucket = isAIHeavy ? 'ai_heavy' : 'general';
+  const rl = await rateLimit(ip, bucket);
+  if (!rl.allowed) {
+    return json({ success: false, error: 'Rate limit exceeded', retry_after_sec: rl.retryAfterSec }, 429, { 'Retry-After': String(rl.retryAfterSec), 'X-RateLimit-Remaining': '0' });
+  }
+
   const q = (k) => url.searchParams.get(k);
 
   let body = null;
@@ -549,11 +665,15 @@ export default async function handler(request) {
     // ---- Root ----
     if (path === '/api' && request.method === 'GET') {
       const kv = await store.isKV();
+      const tokens = await getValidTokens();
       return json({
-        name: 'AI Export Lead Agent API', version: '2.0.0',
+        name: 'AI Export Lead Agent API', version: '2.1.0',
         vercel: true,
         storage: kv ? 'vercel_kv' : 'memory',
-        mock_mode: await ai.isMockMode()
+        mock_mode: await ai.isMockMode(),
+        auth_enabled: tokens.length > 0,
+        rate_limit: bucket === 'ai_heavy' ? RATE_LIMITS.ai_heavy : RATE_LIMITS.general,
+        remaining: rl.remaining
       });
     }
 
