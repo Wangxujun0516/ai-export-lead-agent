@@ -1,6 +1,6 @@
 // AI Export Lead Agent — Vercel Edge Function
-// Runtime: V8 Isolate (global fetch, no Node builtins)
-export const config = { runtime: 'edge' };
+// Runtime: Node.js (required by @vercel/blob — it pulls node:stream / undici)
+export const config = { runtime: 'nodejs' };
 
 import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
 
