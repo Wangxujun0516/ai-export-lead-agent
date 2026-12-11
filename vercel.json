@@ -2,12 +2,8 @@
   "buildCommand": "cd client && npm install && npm run build",
   "outputDirectory": "client/dist",
   "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/index.html",
-      "exclude": [
-        { "type": "path", "value": "/api/:path*" }
-      ]
-    }
+    { "source": "/api/:path*", "destination": "/api/[...path].js" },
+    { "source": "/assets/:path*", "destination": "/assets/:path*" },
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
