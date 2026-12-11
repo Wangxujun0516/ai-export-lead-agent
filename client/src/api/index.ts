@@ -1,16 +1,36 @@
 // API Layer - relative path works in both dev (Vite proxy) and production (same-domain Vercel)
 const API_BASE = '/api';
+const TOKEN_KEY = 'aila_auth_token';  // localStorage key
+
+export function getAuthToken(): string {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+export function setAuthToken(token: string): void {
+  try { localStorage.setItem(TOKEN_KEY, token); } catch { /* noop */ }
+}
+export function clearAuthToken(): void {
+  try { localStorage.removeItem(TOKEN_KEY); } catch { /* noop */ }
+}
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${path}`;
-  const headers = {
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...options.headers,
+    ...(options.headers as Record<string, string> || {}),
   };
+  // Add Bearer token if configured (skip for root health check)
+  const token = getAuthToken();
+  if (token && path !== '' && path !== '/') {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   
   const response = await fetch(url, { ...options, headers });
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: response.statusText }));
+    if (response.status === 401) {
+      clearAuthToken();
+      throw new Error('Unauthorized — please enter your API token in Settings');
+    }
     throw new Error(error.error || `HTTP ${response.status}`);
   }
   return response.json();
@@ -31,7 +51,11 @@ export const api = {
     method: 'POST', 
     body: JSON.stringify({ csv_content: csvContent }) 
   }),
-  exportCSV: () => `${API_BASE}/leads/export/csv`,
+  exportCSV: () => {
+    const token = getAuthToken();
+    const url = token ? `${API_BASE}/leads/export/csv?token=${encodeURIComponent(token)}` : `${API_BASE}/leads/export/csv`;
+    return url;
+  },
   
   // Follow-ups
   addFollowup: (leadId: number, data: any) => request(`/leads/${leadId}/followup`, { 
