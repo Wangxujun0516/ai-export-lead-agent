@@ -1,4 +1,6 @@
 // API Layer - relative path works in both dev (Vite proxy) and production (same-domain Vercel)
+import type { SearchResult } from '../types';
+
 const API_BASE = '/api';
 const TOKEN_KEY = 'aila_auth_token';  // localStorage key
 
@@ -77,4 +79,13 @@ export const api = {
   updateSettings: (data: any) => request('/settings', { method: 'PUT', body: JSON.stringify(data) }),
   testConnection: () => request('/settings/test-connection', { method: 'POST' }),
   getStats: () => request('/settings/stats/overview'),
+  
+  // Buyer Search (Serper.dev — server-side key only, never mock)
+  searchBuyers: (payload: { keyword: string; country: string; buyer_type: string; mode: 'broad' | 'high_intent'; num_results?: number; enrich?: boolean }) =>
+    request('/search', { method: 'POST', body: JSON.stringify(payload) }),
+  getSearchHistory: (limit = 20) => request(`/search/history?limit=${limit}`),
+  getSearchHistoryDetail: (id: number) => request(`/search/history/${id}`),
+  deleteSearchHistory: (id: number) => request(`/search/history/${id}`, { method: 'DELETE' }),
+  importSearchResults: (payload: { history_id?: number; items: SearchResult[] }) =>
+    request('/search/import', { method: 'POST', body: JSON.stringify(payload) }),
 };
