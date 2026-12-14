@@ -64,6 +64,7 @@ export interface StatsOverview {
   grade_a: number;
   grade_b: number;
   grade_c: number;
+  ready_to_contact: number;
   pending_followups: number;
   contacted_leads: number;
   replied_leads: number;
