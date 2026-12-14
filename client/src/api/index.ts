@@ -65,11 +65,8 @@ export const api = {
     method: 'POST', 
     body: JSON.stringify({ csv_content: csvContent }) 
   }),
-  exportCSV: () => {
-    const token = getAuthToken();
-    const url = token ? `${API_BASE}/leads/export/csv?token=${encodeURIComponent(token)}` : `${API_BASE}/leads/export/csv`;
-    return url;
-  },
+  // Download uses the HttpOnly session cookie (no tokens in URLs — they leak via history/Referer)
+  exportCSV: () => `${API_BASE}/leads/export/csv`,
   
   // Follow-ups
   addFollowup: (leadId: number, data: any) => request(`/leads/${leadId}/followup`, { 
