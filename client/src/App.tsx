@@ -20,7 +20,10 @@ function App() {
     api.getSession()
       .then((res: any) => {
         const d = res?.data;
-        // auth disabled on the server → no login required
+        // Production fail-closed (auth vars missing) → keep the login gate up;
+        // the login page will surface the server's 503 explanation on submit.
+        if (d?.fail_closed) { setAuthed(false); return; }
+        // auth disabled on the server (local dev) → no login required
         setAuthed(!d?.auth_enabled || !!d?.authenticated);
       })
       .catch(() => setAuthed(false));
