@@ -14,6 +14,12 @@ export function clearAuthToken(): void {
   try { localStorage.removeItem(TOKEN_KEY); } catch { /* noop */ }
 }
 
+// Called when the server answers 401 so the app can fall back to the login page
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${path}`;
   const headers: Record<string, string> = {
@@ -26,12 +32,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers['Authorization'] = `Bearer ${token}`;
   }
   
-  const response = await fetch(url, { ...options, headers });
+  const response = await fetch(url, { ...options, headers, credentials: 'same-origin' });
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: response.statusText }));
     if (response.status === 401) {
       clearAuthToken();
-      throw new Error('Unauthorized — please enter your API token in Settings');
+      if (unauthorizedHandler) unauthorizedHandler();
+      throw new Error(error.error || 'Unauthorized — please log in again');
     }
     throw new Error(error.error || `HTTP ${response.status}`);
   }
@@ -39,6 +46,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // Auth / session (7-day HttpOnly cookie)
+  getSession: () => request<{ success: boolean; data: { authenticated: boolean; auth_enabled: boolean; method: string | null } }>('/auth/session'),
+  login: (password: string) => request<{ success: boolean; expires_in_days: number }>('/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  logout: () => request<{ success: boolean }>('/auth/logout', { method: 'POST' }),
+
   // Leads
   getLeads: (params?: Record<string, string>) => {
     const qs = params ? '?' + new URLSearchParams(params).toString() : '';
