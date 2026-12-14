@@ -7,8 +7,10 @@ import {
   Users, 
   Settings,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  LogOut
 } from 'lucide-react';
+import { api } from '../api';
 
 const navItems = [
   { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -66,10 +68,20 @@ export default function Sidebar() {
 
       {/* Footer */}
       <div className="p-4 border-t border-primary-800">
-        <div className="bg-primary-800 rounded-lg p-3 text-xs">
+        <div className="bg-primary-800 rounded-lg p-3 text-xs mb-2">
           <p className="text-primary-200 mb-1">📦 Development Mode</p>
           <p className="text-primary-300">Mock AI enabled</p>
         </div>
+        <button
+          onClick={async () => {
+            try { await api.logout(); } catch { /* noop */ }
+            window.location.reload();
+          }}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-primary-200 hover:bg-primary-800 hover:text-white transition-colors"
+        >
+          <LogOut size={16} />
+          Sign out
+        </button>
       </div>
     </aside>
   );
