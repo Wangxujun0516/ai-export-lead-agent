@@ -2,6 +2,7 @@
 // Runtime: Node.js (required by @vercel/blob — it pulls node:stream / undici)
 export const config = { runtime: 'nodejs', maxDuration: 60 };
 
+import crypto from 'node:crypto';
 import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
 
 // ============================================================
@@ -407,6 +408,72 @@ async function getValidTokens() {
   return _authTokens;
 }
 function resetAuthCache() { _authTokens = null; }
+
+// ============================================================
+// 1.7 SESSION (HttpOnly Cookie, 7 days)
+// ============================================================
+// Cookie value = `${expUnix}.${HMAC_SHA256(secret, 'aila:' + exp)}`
+// Secret comes from SESSION_SECRET, falling back to AUTH_TOKEN.
+const SESSION_COOKIE = 'aila_session';
+const SESSION_TTL_SEC = 7 * 24 * 3600;
+
+function sessionSecret() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  return env.SESSION_SECRET || env.AUTH_TOKEN || 'aila-dev-secret-change-me';
+}
+function signSession(exp) {
+  return crypto.createHmac('sha256', sessionSecret()).update(`aila:${exp}`).digest('hex');
+}
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+function parseCookies(header) {
+  const out = {};
+  String(header || '').split(';').forEach((part) => {
+    const i = part.indexOf('=');
+    if (i < 0) return;
+    const k = part.slice(0, i).trim();
+    if (!k) return;
+    try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch { out[k] = part.slice(i + 1).trim(); }
+  });
+  return out;
+}
+function verifySessionCookie(request) {
+  const raw = parseCookies(request.headers.get('cookie') || '')[SESSION_COOKIE];
+  if (!raw) return false;
+  const dot = raw.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const exp = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  if (!/^\d+$/.test(exp)) return false;
+  if (Number(exp) * 1000 < Date.now()) return false;
+  return safeEqual(sig, signSession(exp));
+}
+function bearerTokenOf(request) {
+  const h = request.headers.get('authorization') || '';
+  return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
+}
+function sessionSetCookie(exp) {
+  return `${SESSION_COOKIE}=${exp}.${signSession(exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}`;
+}
+function sessionClearCookie() {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+// Login password: APP_PASSWORD if set, otherwise the first configured AUTH_TOKEN
+async function appPassword() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  if (env.APP_PASSWORD) return env.APP_PASSWORD;
+  const tokens = await getValidTokens();
+  return tokens[0] || '';
+}
+async function authEnabled() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  if (env.APP_PASSWORD) return true;
+  return (await getValidTokens()).length > 0;
+}
 
 // ============================================================
 // 2. AI SERVICE
@@ -967,18 +1034,15 @@ async function handleWeb(request) {
   const path = url.pathname;
   const ip = getClientIP(request);
 
-  // ---- Auth check (skip for public root + static assets) ----
-  const authSkipPaths = ['/api'];  // root is public for health check
-  if (!authSkipPaths.includes(path)) {
-    const tokens = await getValidTokens();
-    if (tokens.length > 0) {
-      const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
-      const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-      if (!token || !tokens.includes(token)) {
-        return json({ success: false, error: 'Unauthorized', hint: 'Missing or invalid Bearer token' }, 401, { 'WWW-Authenticate': 'Bearer realm="api"' });
-      }
+  // ---- Auth check: 7-day session cookie, or Bearer token (API clients) ----
+  const authSkipPaths = ['/api', '/api/auth/login', '/api/auth/logout', '/api/auth/session'];
+  if (!authSkipPaths.includes(path) && await authEnabled()) {
+    const cookieOk = verifySessionCookie(request);
+    const bearer = bearerTokenOf(request);
+    const bearerOk = !!bearer && (await getValidTokens()).includes(bearer);
+    if (!cookieOk && !bearerOk) {
+      return json({ success: false, error: 'Unauthorized', hint: 'Please log in' }, 401, { 'WWW-Authenticate': 'Bearer realm="api"' });
     }
-    // If no AUTH_TOKEN configured → auth disabled (dev mode, but warning logged)
   }
 
   // ---- Rate Limit ----
@@ -998,6 +1062,38 @@ async function handleWeb(request) {
   }
 
   try {
+    // ---- Auth: session ----
+    if (path === '/api/auth/login' && request.method === 'POST') {
+      const expected = await appPassword();
+      if (!expected) {
+        return json({ success: false, error: 'Server password not configured', hint: 'Set APP_PASSWORD or AUTH_TOKEN' }, 500);
+      }
+      const pwd = typeof (body || {}).password === 'string' ? body.password : '';
+      if (!pwd || !safeEqual(pwd, expected)) {
+        return json({ success: false, error: 'Incorrect password' }, 401);
+      }
+      const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
+      return json({ success: true, expires_in_days: 7 }, 200, { 'Set-Cookie': sessionSetCookie(exp) });
+    }
+
+    if (path === '/api/auth/logout' && request.method === 'POST') {
+      return json({ success: true }, 200, { 'Set-Cookie': sessionClearCookie() });
+    }
+
+    if (path === '/api/auth/session' && request.method === 'GET') {
+      const cookieOk = verifySessionCookie(request);
+      const bearer = bearerTokenOf(request);
+      const bearerOk = !!bearer && (await getValidTokens()).includes(bearer);
+      return json({
+        success: true,
+        data: {
+          authenticated: cookieOk || bearerOk,
+          auth_enabled: await authEnabled(),
+          method: cookieOk ? 'cookie' : (bearerOk ? 'bearer' : null)
+        }
+      });
+    }
+
     // ---- Root ----
     if (path === '/api' && request.method === 'GET') {
       const driver = store.driver();
@@ -1016,7 +1112,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.3.0',
+        name: 'AI Export Lead Agent API', version: '2.4.0',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -1024,7 +1120,8 @@ async function handleWeb(request) {
         storage_latency_ms: storageLatencyMs,
         storage_error: storageError,
         mock_mode: await ai.isMockMode(),
-        auth_enabled: tokens.length > 0,
+        auth_enabled: await authEnabled(),
+        session_ttl_days: 7,
         rate_limit: bucket === 'ai_heavy' ? RATE_LIMITS.ai_heavy : RATE_LIMITS.general,
         remaining: rl.remaining
       });
