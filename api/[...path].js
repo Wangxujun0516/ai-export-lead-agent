@@ -1,6 +1,6 @@
 // AI Export Lead Agent — Vercel Edge Function
 // Runtime: Node.js (required by @vercel/blob — it pulls node:stream / undici)
-export const config = { runtime: 'nodejs' };
+export const config = { runtime: 'nodejs', maxDuration: 60 };
 
 import { put as blobPut, get as blobGet, list as blobList, del as blobDel } from '@vercel/blob';
 
@@ -150,7 +150,8 @@ const KV_KEYS = {
 };
 
 const PREFIX = {
-  leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:'
+  leads: 'lead:', lead_analysis: 'analysis:', email_drafts: 'email:', follow_up_records: 'followup:',
+  search_history: 'search:'
 };
 
 // Blob list() is eventually consistent (new writes can lag seconds), so entity
@@ -324,7 +325,8 @@ async function ensureInit() {
 //   - Email Generation:   10 req / 60s  (costs money)
 const RATE_LIMITS = {
   general:   { limit: 60, windowSec: 60 },
-  ai_heavy:  { limit: 10, windowSec: 60 }  // analysis + email
+  ai_heavy:  { limit: 10, windowSec: 60 },   // analysis + email
+  search:    { limit: 20, windowSec: 3600 }  // Serper searches (free quota protection)
 };
 
 // In-memory fallback counters (when KV not configured)
@@ -705,6 +707,194 @@ function csv(text, filename) {
   return new Response(text, { status: 200, headers: { ...cors(), 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } });
 }
 
+// ============================================================
+// Phase 5 — Serper.dev buyer search (server-side only, key never leaves backend)
+// ============================================================
+const SEARCH_BLOCKED_DOMAINS = [
+  'amazon.', 'ebay.', 'alibaba.', 'aliexpress.', 'walmart.', 'facebook.', 'linkedin.', 'youtube.',
+  'instagram.', 'pinterest.', 'twitter.', 'x.com', 'reddit.', 'wikipedia.', 'yelp.', 'indiamart.',
+  'made-in-china.', 'globalsources.', 'craigslist.', 'tiktok.', 'quora.', 'tripadvisor.', 'yellowpages.',
+  'bbb.org', 'dnb.com', 'zoominfo.', 'crunchbase.', 'thomasnet.', 'manta.com', 'shopify.com', 'etsy.',
+  'trustpilot.', 'mapquest.', 'foursquare.', 'bloomberg.', 'glassdoor.', 'pinterest.', 'medium.com'
+];
+const COUNTRY_GL = {
+  'united states': 'us', 'usa': 'us', 'us': 'us', 'canada': 'ca', 'australia': 'au',
+  'united kingdom': 'gb', 'uk': 'gb', 'germany': 'de', 'france': 'fr', 'netherlands': 'nl',
+  'spain': 'es', 'italy': 'it', 'poland': 'pl', 'sweden': 'se', 'belgium': 'be', 'austria': 'at',
+  'switzerland': 'ch', 'denmark': 'dk', 'norway': 'no', 'mexico': 'mx', 'brazil': 'br',
+  'japan': 'jp', 'south korea': 'kr', 'india': 'in', 'new zealand': 'nz', 'ireland': 'ie', 'portugal': 'pt'
+};
+
+function getSerperKey() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  return env.SERPER_API_KEY || '';
+}
+function normalizeDomain(input) {
+  if (!input) return '';
+  let s = String(input).trim().toLowerCase();
+  s = s.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  s = s.split('/')[0].split('?')[0].split('#')[0].split(':')[0];
+  return s;
+}
+function isBlockedDomain(domain) {
+  return SEARCH_BLOCKED_DOMAINS.some(b => domain === b || domain.includes(b));
+}
+function glFor(country) {
+  return COUNTRY_GL[String(country || '').trim().toLowerCase()] || 'us';
+}
+function buildQueries({ keyword, country, buyer_type, mode }) {
+  const kw = String(keyword || '').trim();
+  const bt = buyer_type && buyer_type !== 'Custom' ? String(buyer_type).toLowerCase() : '';
+  const base = [kw, bt].filter(Boolean).join(' ');
+  if (mode === 'high_intent') {
+    return [`${base} importer distributor ${country} contact`, `${base} wholesale supplier ${country}`];
+  }
+  return [`${base} ${country}`, `${base} ${country} company`];
+}
+function companyNameFromTitle(title, domain) {
+  let t = String(title || '').replace(/\s+/g, ' ').trim();
+  t = t.split(/\s+[|\-–—]\s+/)[0].trim();
+  t = t.replace(/^(home|welcome to|official site of)\s+/i, '').replace(/\s*(official site|home page|homepage)$/i, '').trim();
+  if (t.length >= 2 && t.length <= 90) return t;
+  const root = String(domain || '').split('.')[0] || '';
+  return root ? root.charAt(0).toUpperCase() + root.slice(1) : String(domain || 'Unknown');
+}
+function guessBuyerType(text) {
+  const t = String(text || '').toLowerCase();
+  if (/distributor|wholesaler|stockist|supplier of/.test(t)) return 'Distributor / Wholesaler';
+  if (/\bimporter\b|\bimports\b|\bimporting\b/.test(t)) return 'Importer';
+  if (/manufactur|factory|\boem\b|producer|fabricat/.test(t)) return 'Manufacturer';
+  if (/retail|shop|store|dealership/.test(t)) return 'Retailer';
+  return 'Unknown';
+}
+
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&#39;/g, "'").replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ').trim();
+}
+function extractContactsFromHtml(html) {
+  const raw = String(html || '');
+  const mailto = raw.match(/mailto:[^"'\s>?]+/gi) || [];
+  const text = htmlToText(raw);
+  const emailSrc = [...mailto.map(m => m.replace(/^mailto:/i, '')), text];
+  const emails = [];
+  for (const src of emailSrc) {
+    const found = String(src).match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+    for (const e of found) {
+      const low = e.toLowerCase();
+      if (/\.(png|jpe?g|gif|webp|svg)$/.test(low)) continue;
+      if (/(sentry|wixpress|example\.com|domain\.com|email\.com|yourdomain)/.test(low)) continue;
+      if (!emails.includes(low)) emails.push(low);
+      if (emails.length >= 3) break;
+    }
+    if (emails.length >= 3) break;
+  }
+  const phones = [];
+  const phoneFound = text.match(/(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]?\d{3,4}[\s.-]?\d{3,4}/g) || [];
+  for (const p of phoneFound) {
+    const digits = p.replace(/\D/g, '');
+    if (digits.length >= 8 && digits.length <= 15 && !phones.includes(p.trim())) phones.push(p.trim());
+    if (phones.length >= 2) break;
+  }
+  return { emails, phones };
+}
+
+async function fetchTextLimited(url, timeoutMs = 5000, maxBytes = 300000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow', signal: ctrl.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AIExportLeadAgent/1.0)', Accept: 'text/html,application/xhtml+xml' }
+    });
+    if (!res.ok) return { ok: false, status: res.status, html: '' };
+    if (!res.body) {
+      const t = await res.text();
+      return { ok: true, status: res.status, html: t.slice(0, maxBytes) };
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let size = 0;
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      size += value.length;
+    }
+    try { await reader.cancel(); } catch { /* noop */ }
+    return { ok: true, status: res.status, html: Buffer.concat(chunks).slice(0, maxBytes).toString('utf8') };
+  } catch (e) {
+    return { ok: false, status: 0, html: '', error: String((e && e.message) || e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Public pages only: homepage, contact, about. Max 3 fetches / 5s each / 300KB each.
+async function enrichCompany(domain) {
+  const base = `https://${domain}`;
+  const candidates = [base, `${base}/contact`, `${base}/contact-us`, `${base}/about`, `${base}/about-us`];
+  const emails = [];
+  const phones = [];
+  const evidence = [];
+  let description = '';
+  let fetches = 0;
+  for (const pageUrl of candidates) {
+    if (fetches >= 3 || emails.length >= 2) break;
+    const res = await fetchTextLimited(pageUrl);
+    fetches++;
+    if (!res.ok || !res.html) continue;
+    evidence.push(pageUrl);
+    if (!description) {
+      const m = res.html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']{10,400})["']/i);
+      if (m) description = htmlToText(m[1]).slice(0, 400);
+    }
+    const c = extractContactsFromHtml(res.html);
+    for (const e of c.emails) if (!emails.includes(e) && emails.length < 3) emails.push(e);
+    for (const p of c.phones) if (!phones.includes(p) && phones.length < 2) phones.push(p);
+  }
+  return { emails, phones, description, evidence, fetches };
+}
+
+async function serperSearch(query, { gl, num, apiKey }) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q: query, gl, hl: 'en', num }),
+      signal: ctrl.signal
+    });
+    if (res.status === 401 || res.status === 403) {
+      const err = new Error('Serper rejected the API key (check SERPER_API_KEY)');
+      err.statusCode = res.status; throw err;
+    }
+    if (res.status === 429) {
+      const err = new Error('Serper quota or rate limit exceeded');
+      err.statusCode = 429; throw err;
+    }
+    if (!res.ok) {
+      const err = new Error(`Serper request failed with HTTP ${res.status}`);
+      err.statusCode = res.status; throw err;
+    }
+    const data = await res.json();
+    return Array.isArray(data.organic) ? data.organic : [];
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      const err = new Error('Serper request timed out after 12s');
+      err.code = 'TIMEOUT'; throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function vercelHandler(req, res) {
   // Vercel Node.js runtime passes (IncomingMessage, ServerResponse).
   // Adapt to a Web Request, reuse the shared logic, then write the Response back.
@@ -761,7 +951,8 @@ async function handleWeb(request) {
 
   // ---- Rate Limit ----
   const isAIHeavy = path.match(/\/api\/(analysis|email\/generate)/);
-  const bucket = isAIHeavy ? 'ai_heavy' : 'general';
+  const isSearchCall = path === '/api/search' && request.method === 'POST';
+  const bucket = isSearchCall ? 'search' : (isAIHeavy ? 'ai_heavy' : 'general');
   const rl = await rateLimit(ip, bucket);
   if (!rl.allowed) {
     return json({ success: false, error: 'Rate limit exceeded', retry_after_sec: rl.retryAfterSec }, 429, { 'Retry-After': String(rl.retryAfterSec), 'X-RateLimit-Remaining': '0' });
@@ -793,7 +984,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.2.0',
+        name: 'AI Export Lead Agent API', version: '2.3.0',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -820,6 +1011,7 @@ async function handleWeb(request) {
       masked.is_mock_mode = await ai.isMockMode();
       const _d = store.driver();
       masked.storage = _d === 'kv' ? 'vercel_kv' : (_d === 'blob' ? 'vercel_blob' : 'memory');
+      masked.serper_configured = !!getSerperKey();
       return json({ success: true, data: masked });
     }
 
@@ -1003,6 +1195,214 @@ async function handleWeb(request) {
     }
 
     // ---- Analysis ----
+    // ============================================================
+    // Phase 5 — Real buyer search (Serper.dev)
+    // ============================================================
+    if (path === '/api/search' && request.method === 'POST') {
+      const apiKey = getSerperKey();
+      if (!apiKey) {
+        return json({ success: false, error: 'SERPER_API_KEY is not configured on the server', hint: 'Add SERPER_API_KEY to Vercel env vars and redeploy. Real search never falls back to mock.' }, 503);
+      }
+      const { keyword = '', country = '', buyer_type = '', mode = 'broad', num_results = 10, enrich = true } = body || {};
+      if (!String(keyword).trim() || !String(country).trim()) {
+        return json({ success: false, error: 'keyword and country are required' }, 400);
+      }
+      const limit = Math.max(1, Math.min(parseInt(num_results, 10) || 10, 20));
+      const queries = buildQueries({ keyword, country, buyer_type, mode }).slice(0, 2);
+      const glCode = glFor(country);
+      let apiRequests = 0;
+      const raw = [];
+      let failure = null;
+      for (const query of queries) {
+        try {
+          const items = await serperSearch(query, { gl: glCode, num: limit, apiKey });
+          apiRequests++;
+          raw.push(...items);
+        } catch (e) { failure = e; break; }
+      }
+      const nowIso = new Date().toISOString();
+      if (raw.length === 0 && failure) {
+        const histId = await store.insert('search_history', {
+          keyword, country, buyer_type, mode, queries, results_found: 0, results_imported: 0,
+          api_requests: apiRequests, status: failure.code === 'TIMEOUT' ? 'timeout' : 'error',
+          error: failure.message, created_at: nowIso, results: []
+        });
+        const statusCode = failure.code === 'TIMEOUT' ? 504 : (failure.statusCode === 429 ? 429 : 502);
+        return json({ success: false, error: failure.message, upstream_status: failure.statusCode || 0, history_id: histId }, statusCode);
+      }
+      const seen = new Map();
+      let filtered = 0;
+      for (const item of raw) {
+        const domain = normalizeDomain(item.link);
+        if (!domain || isBlockedDomain(domain)) { filtered++; continue; }
+        if (seen.has(domain)) continue;
+        seen.set(domain, item);
+      }
+      const allLeads = await store.findAll('leads');
+      const leadByDomain = new Map();
+      for (const l of allLeads) { const d = normalizeDomain(l.website); if (d) leadByDomain.set(d, l); }
+
+      const results = [...seen.entries()].map(([domain, item], i) => {
+        const existing = leadByDomain.get(domain) || null;
+        return {
+          index: i,
+          company_name: companyNameFromTitle(item.title, domain),
+          domain,
+          website: `https://${domain}`,
+          country,
+          snippet: item.snippet || '',
+          source_url: item.link,
+          buyer_type_guess: guessBuyerType(`${item.title || ''} ${item.snippet || ''}`),
+          verification_status: 'Unknown',
+          contact_email: '',
+          contact_phone: '',
+          description: '',
+          evidence_urls: [],
+          existing_lead_id: existing ? existing.id : null,
+          already_imported: !!existing
+        };
+      });
+
+      if (enrich !== false && results.length > 0) {
+        const targets = results.slice(0, 5);   // bounded: top 5 only
+        for (let i = 0; i < targets.length; i += 2) {
+          await Promise.all(targets.slice(i, i + 2).map(async (r) => {
+            const info = await enrichCompany(r.domain);
+            r.contact_email = info.emails[0] || '';
+            r.contact_phone = info.phones[0] || '';
+            r.description = info.description || '';
+            r.evidence_urls = info.evidence;
+          }));
+        }
+      }
+
+      for (const r of results) {
+        const hasSiteEvidence = r.evidence_urls.length > 0;
+        const emailOnSite = !!r.contact_email && hasSiteEvidence;
+        const buyerSignal = r.buyer_type_guess !== 'Unknown';
+        r.verification_status = emailOnSite ? 'Verified' : (hasSiteEvidence || buyerSignal ? 'Inferred' : 'Unknown');
+      }
+
+      const histId = await store.insert('search_history', {
+        keyword, country, buyer_type, mode, queries,
+        results_found: results.length, results_imported: 0,
+        api_requests: apiRequests, status: failure ? 'partial' : 'ok',
+        error: failure ? failure.message : '', created_at: nowIso, results
+      });
+      return json({ success: true, data: {
+        history_id: histId, keyword, country, buyer_type, mode, queries,
+        api_requests: apiRequests, filtered_count: filtered, results
+      } });
+    }
+
+    if (path === '/api/search/history' && request.method === 'GET') {
+      const limit = Math.max(1, Math.min(parseInt(q('limit') || '20', 10), 50));
+      const rows = await store.findAll('search_history');
+      rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      const totals = { searches: rows.length, api_requests: 0, results_found: 0, results_imported: 0 };
+      for (const r of rows) {
+        totals.api_requests += r.api_requests || 0;
+        totals.results_found += r.results_found || 0;
+        totals.results_imported += r.results_imported || 0;
+      }
+      const items = rows.slice(0, limit).map(r => ({
+        id: r.id, keyword: r.keyword, country: r.country, buyer_type: r.buyer_type, mode: r.mode,
+        queries: r.queries || [], created_at: r.created_at, results_found: r.results_found || 0,
+        results_imported: r.results_imported || 0, api_requests: r.api_requests || 0,
+        status: r.status || 'ok', error: r.error || ''
+      }));
+      return json({ success: true, data: { items, totals, serper_configured: !!getSerperKey() } });
+    }
+
+    if (path.match(/^\/api\/search\/history\/(\d+)$/) && request.method === 'GET') {
+      const hid = parseInt(path.match(/^\/api\/search\/history\/(\d+)$/)[1], 10);
+      const rec = await store.findOne('search_history', r => r.id === hid);
+      if (!rec) return json({ success: false, error: 'Search history not found' }, 404);
+      const leads = await store.findAll('leads');
+      const byDomain = new Map();
+      for (const l of leads) { const d = normalizeDomain(l.website); if (d) byDomain.set(d, l); }
+      const results = (rec.results || []).map(r => {
+        const ex = byDomain.get(r.domain);
+        return { ...r, existing_lead_id: ex ? ex.id : null, already_imported: !!ex };
+      });
+      return json({ success: true, data: { ...rec, results } });
+    }
+
+    if (path.match(/^\/api\/search\/history\/(\d+)$/) && request.method === 'DELETE') {
+      const hid = parseInt(path.match(/^\/api\/search\/history\/(\d+)$/)[1], 10);
+      await store.remove('search_history', hid);
+      return json({ success: true });
+    }
+
+    if (path === '/api/search/import' && request.method === 'POST') {
+      const { history_id = null, items = [] } = body || {};
+      if (!Array.isArray(items) || items.length === 0) {
+        return json({ success: false, error: 'items[] is required' }, 400);
+      }
+      if (items.length > 20) return json({ success: false, error: 'Max 20 items per import' }, 400);
+      const existing = await store.findAll('leads');
+      const byDomain = new Map();
+      const byName = new Map();
+      for (const l of existing) {
+        const d = normalizeDomain(l.website);
+        if (d) byDomain.set(d, l);
+        byName.set(`${(l.company_name || '').toLowerCase()}|${(l.country || '').toLowerCase()}`, l);
+      }
+      let searchKeyword = '';
+      let histRec = null;
+      if (history_id) {
+        histRec = await store.findOne('search_history', r => r.id === parseInt(history_id, 10));
+        if (histRec) searchKeyword = histRec.keyword || '';
+      }
+      const searchedAt = new Date().toISOString();
+      const imported = [];
+      const skipped = [];
+      for (const item of items) {
+        const name = String(item.company_name || '').trim();
+        if (!name) { skipped.push({ company_name: '', reason: 'missing company_name' }); continue; }
+        const domain = normalizeDomain(item.website || item.domain || '');
+        const dupDomain = domain ? byDomain.get(domain) : null;
+        const dupName = byName.get(`${name.toLowerCase()}|${String(item.country || '').toLowerCase()}`);
+        if (dupDomain || dupName) {
+          skipped.push({ company_name: name, reason: 'duplicate', existing_lead_id: (dupDomain || dupName).id });
+          continue;
+        }
+        const knownParts = [];
+        if (item.snippet) knownParts.push(`Search snippet: ${item.snippet}`);
+        if (item.description) knownParts.push(`Site description: ${item.description}`);
+        const known_info = knownParts.join('\n').slice(0, 2000);
+        const { score, grade } = await ai.calculateScore({
+          company_name: name, website: domain ? `https://${domain}` : '', country: item.country || '',
+          company_type: item.buyer_type || '', target_product: '', known_info,
+          contact_name: '', contact_email: item.contact_email || ''
+        });
+        const id = await store.insert('leads', {
+          company_name: name,
+          website: domain ? `https://${domain}` : '',
+          country: item.country || '',
+          company_type: item.buyer_type || '',
+          target_product: '',
+          known_info,
+          source_url: item.source_url || '',
+          source: 'serper',
+          search_keyword: searchKeyword,
+          searched_at: searchedAt,
+          contact_name: '',
+          contact_email: item.contact_email || '',
+          notes: Array.isArray(item.evidence_urls) && item.evidence_urls.length ? `Evidence: ${item.evidence_urls.join(', ')}` : '',
+          lead_score: score, lead_grade: grade, lead_status: 'New'
+        });
+        const lead = await store.findOne('leads', l => l.id === id);
+        imported.push(lead);
+        if (domain) byDomain.set(domain, lead);
+        byName.set(`${name.toLowerCase()}|${String(item.country || '').toLowerCase()}`, lead);
+      }
+      if (histRec) {
+        await store.update('search_history', histRec.id, { results_imported: (histRec.results_imported || 0) + imported.length });
+      }
+      return json({ success: true, data: { imported, skipped, imported_count: imported.length, skipped_count: skipped.length } });
+    }
+
     const aMatch = path.match(/^\/api\/analysis\/(.+)$/);
     if (aMatch) {
       const leadId = parseInt(aMatch[1]);
