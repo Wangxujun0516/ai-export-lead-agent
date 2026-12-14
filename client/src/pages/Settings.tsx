@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api, getAuthToken, setAuthToken, clearAuthToken } from '../api';
-import type { AppSettings } from '../types';
-import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield } from 'lucide-react';
+import type { AppSettings, SearchTotals } from '../types';
+import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield, Search } from 'lucide-react';
 
 export default function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -25,10 +25,30 @@ export default function Settings() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [serper, setSerper] = useState<{ configured: boolean; totals: SearchTotals } | null>(null);
+  const [serperLoading, setSerperLoading] = useState(false);
 
   useEffect(() => {
     loadSettings();
+    loadSerperStatus();
   }, []);
+
+  async function loadSerperStatus() {
+    try {
+      setSerperLoading(true);
+      const res: any = await api.getSearchHistory(1);
+      if (res.success) {
+        setSerper({
+          configured: !!res.data.serper_configured,
+          totals: res.data.totals || { searches: 0, api_requests: 0, results_found: 0, results_imported: 0 },
+        });
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setSerperLoading(false);
+    }
+  }
 
   async function loadSettings() {
     try {
@@ -263,6 +283,66 @@ export default function Settings() {
             {tokenSavedMsg && <span className="text-sm text-green-600">{tokenSavedMsg}</span>}
           </div>
           <p className="text-xs text-slate-400">💡 This is the token your backend expects (set via Vercel env <code className="bg-slate-100 px-1 rounded">AUTH_TOKEN</code>). Without it, all API calls return 401.</p>
+        </div>
+      </div>
+
+      {/* Serper Search API */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
+          <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${serper?.configured ? 'bg-green-100' : 'bg-amber-100'}`}>
+            <Search size={20} className={serper?.configured ? 'text-green-600' : 'text-amber-600'} />
+          </div>
+          <div className="flex-1">
+            <h3 className="font-semibold text-slate-800">Serper 搜索 API</h3>
+            <p className="text-xs text-slate-500">AI 搜索真实买家的数据源（Google 搜索），Key 只存放在服务端环境变量</p>
+          </div>
+          {serperLoading ? (
+            <span className="text-xs text-slate-400 flex items-center gap-1">
+              <Loader2 size={12} className="animate-spin" /> 读取中...
+            </span>
+          ) : serper && (
+            <span className={`px-2 py-1 rounded text-xs font-medium flex items-center gap-1 ${
+              serper.configured ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'
+            }`}>
+              {serper.configured ? <Check size={12} /> : <AlertTriangle size={12} />}
+              {serper.configured ? '已配置' : '未配置'}
+            </span>
+          )}
+        </div>
+        <div className="p-5 space-y-4">
+          {serper && !serper.configured && (
+            <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-start gap-2">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                未配置。需要在 Vercel 项目的环境变量中新增
+                <code className="bg-amber-100 px-1 rounded mx-1">SERPER_API_KEY</code>
+                后重新部署。未配置时搜索接口返回 503，且不会返回模拟数据。
+              </span>
+            </div>
+          )}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="bg-slate-50 rounded-lg p-3 text-center">
+              <p className="text-xl font-bold text-slate-800">{serper?.totals.searches ?? 0}</p>
+              <p className="text-xs text-slate-500">累计搜索次数</p>
+            </div>
+            <div className="bg-slate-50 rounded-lg p-3 text-center">
+              <p className="text-xl font-bold text-slate-800">{serper?.totals.api_requests ?? 0}</p>
+              <p className="text-xs text-slate-500">累计 API 请求</p>
+            </div>
+            <div className="bg-slate-50 rounded-lg p-3 text-center">
+              <p className="text-xl font-bold text-slate-800">{serper?.totals.results_found ?? 0}</p>
+              <p className="text-xs text-slate-500">累计结果数</p>
+            </div>
+            <div className="bg-slate-50 rounded-lg p-3 text-center">
+              <p className="text-xl font-bold text-slate-800">{serper?.totals.results_imported ?? 0}</p>
+              <p className="text-xs text-slate-500">累计导入数</p>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg border border-slate-100">
+            🔒 出于安全考虑，这里不提供 API Key 输入框。Key 只允许配置在服务端环境变量
+            <code className="bg-slate-100 px-1 rounded mx-1">SERPER_API_KEY</code>
+            中，前端永远不会接触明文 Key。
+          </p>
         </div>
       </div>
 
