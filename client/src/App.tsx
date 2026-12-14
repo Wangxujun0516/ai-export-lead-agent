@@ -1,13 +1,44 @@
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Layout from './components/Layout';
+import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import FindBuyers from './pages/FindBuyers';
 import LeadAnalysis from './pages/LeadAnalysis';
 import EmailGenerator from './pages/EmailGenerator';
 import CRM from './pages/CRM';
 import Settings from './pages/Settings';
+import { api, setUnauthorizedHandler } from './api';
+import { Loader2 } from 'lucide-react';
 
 function App() {
+  // null = still checking session, false = needs login, true = authenticated
+  const [authed, setAuthed] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuthed(false));
+    api.getSession()
+      .then((res: any) => {
+        const d = res?.data;
+        // auth disabled on the server → no login required
+        setAuthed(!d?.auth_enabled || !!d?.authenticated);
+      })
+      .catch(() => setAuthed(false));
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  if (authed === null) {
+    return (
+      <div className="min-h-screen bg-primary-900 flex items-center justify-center">
+        <Loader2 className="animate-spin text-white" size={32} />
+      </div>
+    );
+  }
+
+  if (!authed) {
+    return <Login onSuccess={() => setAuthed(true)} />;
+  }
+
   return (
     <BrowserRouter>
       <Routes>
