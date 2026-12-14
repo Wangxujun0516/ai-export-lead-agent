@@ -929,6 +929,27 @@ export default async function vercelHandler(req, res) {
   const webRes = await handleWeb(new Request(url.toString(), { method: req.method, headers, body }));
   res.statusCode = webRes.status;
   webRes.headers.forEach((v, k) => { try { res.setHeader(k, v); } catch { /* noop */ } });
+
+  // ---- Phase 6: CORS hardening + security headers ----
+  // ALLOWED_ORIGINS="https://a.com,https://b.com" restricts browser origins;
+  // when unset, the request origin is reflected (never the "*" wildcard).
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  const reqOrigin = String((req.headers && req.headers.origin) || '');
+  const selfOrigin = `${proto}://${host}`;
+  const allowedExtra = String(env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const sameOrigin = !!reqOrigin && (reqOrigin === selfOrigin || reqOrigin === `http://${host}`);
+  let allowOrigin = null;
+  if (reqOrigin) {
+    if (sameOrigin || allowedExtra.includes(reqOrigin)) allowOrigin = reqOrigin;
+    else if (allowedExtra.length === 0) allowOrigin = reqOrigin;
+  }
+  if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+  else res.removeHeader('Access-Control-Allow-Origin');
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
   const buf = Buffer.from(await webRes.arrayBuffer());
   res.end(buf);
 }
@@ -1061,6 +1082,7 @@ async function handleWeb(request) {
         grade_a: all.filter(l => l.lead_grade === 'A').length,
         grade_b: all.filter(l => l.lead_grade === 'B').length,
         grade_c: all.filter(l => l.lead_grade === 'C').length,
+        ready_to_contact: all.filter(l => ['Qualified','Ready to Contact'].includes(l.lead_status)).length,
         pending_followups: all.filter(l => l.next_followup_date && ['New','Researching','Qualified'].includes(l.lead_status)).length,
         contacted_leads: all.filter(l => activeStatus.includes(l.lead_status)).length,
         replied_leads: all.filter(l => ['Replied','Quoted','Negotiating','Won'].includes(l.lead_status)).length,
