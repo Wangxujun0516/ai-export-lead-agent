@@ -327,8 +327,36 @@ async function ensureInit() {
 const RATE_LIMITS = {
   general:   { limit: 60, windowSec: 60 },
   ai_heavy:  { limit: 10, windowSec: 60 },   // analysis + email
-  search:    { limit: 20, windowSec: 3600 }  // Serper searches (free quota protection)
+  search:    { limit: 20, windowSec: 3600 }, // Serper searches (free quota protection)
+  login:     { limit: 10, windowSec: 60 }    // request-level cap; failed attempts tracked separately below
 };
+
+const CSV_IMPORT_MAX_ROWS = 200;
+
+// ---- Login brute-force protection (failed attempts only, per IP) ----
+// 5 failures / 60s → further login attempts get 429 with a >=30s backoff.
+// A successful login resets the counter. Memory-based like the limiter fallback
+// above (per-instance); no passwords or tokens are ever stored here.
+const LOGIN_FAIL_LIMIT = 5;
+const LOGIN_FAIL_WINDOW_SEC = 60;
+const LOGIN_MIN_BACKOFF_SEC = 30;
+const MEM_LOGIN_FAIL = {};  // { ip: [failure timestamps] }
+
+function loginFailTracker(ip, action) {
+  // action: 'check' (read-only) | 'record' (add one failure) | 'reset' (clear on success)
+  if (action === 'reset') { delete MEM_LOGIN_FAIL[ip]; return { count: 0, blocked: false, retryAfterSec: LOGIN_MIN_BACKOFF_SEC }; }
+  const now = Date.now();
+  const cutoff = now - LOGIN_FAIL_WINDOW_SEC * 1000;
+  const arr = (MEM_LOGIN_FAIL[ip] || []).filter(t => t > cutoff);
+  MEM_LOGIN_FAIL[ip] = arr;
+  if (action === 'record') arr.push(now);
+  const blocked = arr.length >= LOGIN_FAIL_LIMIT;
+  let retryAfterSec = LOGIN_MIN_BACKOFF_SEC;
+  if (blocked && arr.length > 0) {
+    retryAfterSec = Math.max(LOGIN_MIN_BACKOFF_SEC, Math.ceil((arr[0] + LOGIN_FAIL_WINDOW_SEC * 1000 - now) / 1000));
+  }
+  return { count: arr.length, blocked, retryAfterSec };
+}
 
 // In-memory fallback counters (when KV not configured)
 const MEM_RATE = {};  // { "ip:key": [timestamp, ...] }
@@ -379,10 +407,12 @@ async function rateLimit(ip, bucket) {
 }
 
 function getClientIP(request) {
-  const xff = request.headers.get('x-forwarded-for');
-  if (xff) return xff.split(',')[0].trim();
+  // x-real-ip is set by the Vercel platform and overrides anything the client
+  // sends; x-forwarded-for is only a fallback for non-Vercel environments.
   const real = request.headers.get('x-real-ip');
   if (real) return real.trim();
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) return xff.split(',')[0].trim();
   return 'unknown';
 }
 
@@ -473,6 +503,15 @@ async function authEnabled() {
   const env = (typeof process !== 'undefined' && process.env) || {};
   if (env.APP_PASSWORD) return true;
   return (await getValidTokens()).length > 0;
+}
+
+// Fail-closed policy: production must never run with authentication unconfigured.
+// VERCEL_ENV is injected by Vercel ('production' | 'preview' | 'development');
+// plain local runs have neither var → treated as dev, keeping the documented
+// dev-open mode (flagged by GET /api security_status = 'dev_open').
+function isProductionRuntime() {
+  const env = (typeof process !== 'undefined' && process.env) || {};
+  return env.VERCEL_ENV === 'production' || (!env.VERCEL_ENV && env.NODE_ENV === 'production');
 }
 
 // ============================================================
@@ -767,11 +806,13 @@ const CORS = {
   'Content-Type': 'application/json; charset=utf-8'
 };
 function cors() { return { ...CORS }; }
+// All API responses carry user/business data → never cacheable outside the browser.
+const NO_STORE = { 'Cache-Control': 'private, no-store' };
 function json(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data), { status, headers: { ...cors(), ...extraHeaders } });
+  return new Response(JSON.stringify(data), { status, headers: { ...cors(), ...NO_STORE, ...extraHeaders } });
 }
 function csv(text, filename) {
-  return new Response(text, { status: 200, headers: { ...cors(), 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } });
+  return new Response(text, { status: 200, headers: { ...cors(), ...NO_STORE, 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } });
 }
 
 // ============================================================
@@ -1035,20 +1076,30 @@ async function handleWeb(request) {
   const ip = getClientIP(request);
 
   // ---- Auth check: 7-day session cookie, or Bearer token (API clients) ----
+  // Fail-closed: in production, a missing auth config must never open the API.
   const authSkipPaths = ['/api', '/api/auth/login', '/api/auth/logout', '/api/auth/session'];
-  if (!authSkipPaths.includes(path) && await authEnabled()) {
-    const cookieOk = verifySessionCookie(request);
-    const bearer = bearerTokenOf(request);
-    const bearerOk = !!bearer && (await getValidTokens()).includes(bearer);
-    if (!cookieOk && !bearerOk) {
-      return json({ success: false, error: 'Unauthorized', hint: 'Please log in' }, 401, { 'WWW-Authenticate': 'Bearer realm="api"' });
+  const authConfigured = await authEnabled();
+  if (!authSkipPaths.includes(path)) {
+    if (!authConfigured) {
+      if (isProductionRuntime()) {
+        return json({ success: false, error: 'Service unavailable: authentication is not configured on the server. Set APP_PASSWORD or AUTH_TOKEN and redeploy.', security_status: 'fail_closed' }, 503);
+      }
+      // Local dev without auth config: documented dev-open mode (GET /api → security_status 'dev_open').
+    } else {
+      const cookieOk = verifySessionCookie(request);
+      const bearer = bearerTokenOf(request);
+      const bearerOk = !!bearer && (await getValidTokens()).includes(bearer);
+      if (!cookieOk && !bearerOk) {
+        return json({ success: false, error: 'Unauthorized', hint: 'Please log in' }, 401, { 'WWW-Authenticate': 'Bearer realm="api"' });
+      }
     }
   }
 
   // ---- Rate Limit ----
   const isAIHeavy = path.match(/\/api\/(analysis|email\/generate)/);
   const isSearchCall = path === '/api/search' && request.method === 'POST';
-  const bucket = isSearchCall ? 'search' : (isAIHeavy ? 'ai_heavy' : 'general');
+  const isLoginCall = path === '/api/auth/login' && request.method === 'POST';
+  const bucket = isLoginCall ? 'login' : (isSearchCall ? 'search' : (isAIHeavy ? 'ai_heavy' : 'general'));
   const rl = await rateLimit(ip, bucket);
   if (!rl.allowed) {
     return json({ success: false, error: 'Rate limit exceeded', retry_after_sec: rl.retryAfterSec }, 429, { 'Retry-After': String(rl.retryAfterSec), 'X-RateLimit-Remaining': '0' });
@@ -1064,14 +1115,22 @@ async function handleWeb(request) {
   try {
     // ---- Auth: session ----
     if (path === '/api/auth/login' && request.method === 'POST') {
+      // Brute-force backoff is enforced BEFORE password verification, so even a
+      // correct password is refused while the failure window is active.
+      const pre = loginFailTracker(ip, 'check');
+      if (pre.blocked) {
+        return json({ success: false, error: 'Too many failed login attempts. Please wait and try again.', retry_after_sec: pre.retryAfterSec }, 429, { 'Retry-After': String(pre.retryAfterSec) });
+      }
       const expected = await appPassword();
       if (!expected) {
-        return json({ success: false, error: 'Server password not configured', hint: 'Set APP_PASSWORD or AUTH_TOKEN' }, 500);
+        return json({ success: false, error: 'Service unavailable: no login password configured on the server', hint: 'Set APP_PASSWORD or AUTH_TOKEN' }, 503);
       }
       const pwd = typeof (body || {}).password === 'string' ? body.password : '';
       if (!pwd || !safeEqual(pwd, expected)) {
+        loginFailTracker(ip, 'record');  // failure counter stores timestamps + IP only
         return json({ success: false, error: 'Incorrect password' }, 401);
       }
+      loginFailTracker(ip, 'reset');
       const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
       return json({ success: true, expires_in_days: 7 }, 200, { 'Set-Cookie': sessionSetCookie(exp) });
     }
@@ -1081,15 +1140,17 @@ async function handleWeb(request) {
     }
 
     if (path === '/api/auth/session' && request.method === 'GET') {
+      const authConfigured = await authEnabled();
       const cookieOk = verifySessionCookie(request);
       const bearer = bearerTokenOf(request);
       const bearerOk = !!bearer && (await getValidTokens()).includes(bearer);
       return json({
         success: true,
         data: {
-          authenticated: cookieOk || bearerOk,
-          auth_enabled: await authEnabled(),
-          method: cookieOk ? 'cookie' : (bearerOk ? 'bearer' : null)
+          authenticated: authConfigured ? (cookieOk || bearerOk) : false,
+          auth_enabled: authConfigured,
+          fail_closed: !authConfigured && isProductionRuntime(),
+          method: authConfigured ? (cookieOk ? 'cookie' : (bearerOk ? 'bearer' : null)) : null
         }
       });
     }
@@ -1097,7 +1158,7 @@ async function handleWeb(request) {
     // ---- Root ----
     if (path === '/api' && request.method === 'GET') {
       const driver = store.driver();
-      const tokens = await getValidTokens();
+      const authConfigured = await authEnabled();
       // Storage health probe: real read of the settings key, timed.
       let storageConnected = false;
       let storageLatencyMs = null;
@@ -1112,7 +1173,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.4.0',
+        name: 'AI Export Lead Agent API', version: '2.5.0',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -1120,7 +1181,8 @@ async function handleWeb(request) {
         storage_latency_ms: storageLatencyMs,
         storage_error: storageError,
         mock_mode: await ai.isMockMode(),
-        auth_enabled: await authEnabled(),
+        auth_enabled: authConfigured,
+        security_status: authConfigured ? 'ok' : (isProductionRuntime() ? 'fail_closed' : 'dev_open'),
         session_ttl_days: 7,
         rate_limit: bucket === 'ai_heavy' ? RATE_LIMITS.ai_heavy : RATE_LIMITS.general,
         remaining: rl.remaining
@@ -1283,33 +1345,48 @@ async function handleWeb(request) {
     if (path === '/api/leads/import/csv' && request.method === 'POST') {
       const csv_content = (body || {}).csv_content;
       if (!csv_content) return json({ success: false, error: 'CSV content required' }, 400);
-      const records = parseCSV(csv_content);
-      const results = { total: records.length, imported: 0, duplicates: 0, errors: [] };
-      for (const record of records) {
+      let records;
+      try { records = parseCSV(csv_content); } catch { return json({ success: false, error: 'Invalid CSV content' }, 400); }
+      // Row limit is enforced BEFORE any write: a rejected import must leave storage untouched.
+      if (records.length > CSV_IMPORT_MAX_ROWS) {
+        return json({ success: false, error: `CSV import rejected: ${records.length} rows exceeds the ${CSV_IMPORT_MAX_ROWS}-row limit. Split the file into batches of up to ${CSV_IMPORT_MAX_ROWS} rows.` }, 413);
+      }
+      const results = { total: records.length, imported: 0, skipped: 0, failed: 0, duplicates: 0, errors: [] };
+      for (let ri = 0; ri < records.length; ri++) {
+        const record = records[ri];
         const cn = record.company_name || record.CompanyName || record['Company Name'];
-        if (!cn) { results.errors.push('Row missing company_name'); continue; }
+        if (!cn) { results.failed++; results.errors.push(`Row ${ri + 1}: missing company_name`); continue; }
         const website = record.website || record.Website || '';
-        const dup = await store.findOne('leads', l => l.company_name === cn || (website && l.website === website));
-        if (dup) { results.duplicates++; continue; }
-        const { score, grade } = await ai.calculateScore(record);
-        await store.insert('leads', {
-          company_name: cn, website,
-          country: record.country || record.Country || '',
-          company_type: record.company_type || record.CompanyType || '',
-          target_product: record.target_product || record.TargetProduct || '',
-          known_info: record.known_info || record.KnownInfo || '',
-          source_url: record.source_url || record.SourceURL || '',
-          contact_name: record.contact_name || record.ContactName || '',
-          contact_email: record.contact_email || record.ContactEmail || '',
-          notes: record.notes || record.Notes || '',
-          lead_score: score, lead_grade: grade, lead_status: 'New'
-        });
-        results.imported++;
+        try {
+          const dup = await store.findOne('leads', l => l.company_name === cn || (website && l.website === website));
+          if (dup) { results.duplicates++; results.skipped++; continue; }
+          const { score, grade } = await ai.calculateScore(record);
+          await store.insert('leads', {
+            company_name: cn, website,
+            country: record.country || record.Country || '',
+            company_type: record.company_type || record.CompanyType || '',
+            target_product: record.target_product || record.TargetProduct || '',
+            known_info: record.known_info || record.KnownInfo || '',
+            source_url: record.source_url || record.SourceURL || '',
+            contact_name: record.contact_name || record.ContactName || '',
+            contact_email: record.contact_email || record.ContactEmail || '',
+            notes: record.notes || record.Notes || '',
+            lead_score: score, lead_grade: grade, lead_status: 'New'
+          });
+          results.imported++;
+        } catch (e) {
+          // A single bad row must not fail the whole import, and must not vanish silently.
+          results.failed++;
+          results.errors.push(`Row ${ri + 1}: ${String((e && e.message) || e)}`);
+        }
       }
       return json({ success: true, data: results });
     }
 
     // GET /api/leads/export/csv
+    // Auth = HttpOnly session cookie or Authorization Bearer header ONLY.
+    // Query-string tokens are intentionally not accepted: URLs leak via browser
+    // history, server logs and Referer headers.
     if (path === '/api/leads/export/csv' && request.method === 'GET') {
       const leads = await store.findAll('leads');
       const data = leads.map(l => ({
