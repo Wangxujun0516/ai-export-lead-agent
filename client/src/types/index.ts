@@ -74,6 +74,46 @@ export interface StatsOverview {
   status_distribution: { status: string; count: number }[];
 }
 
+export interface SearchResult {
+  index: number;
+  company_name: string;
+  domain: string;
+  website: string;
+  country: string;
+  snippet: string;
+  source_url: string;
+  buyer_type_guess: string;
+  verification_status: 'Verified' | 'Inferred' | 'Unknown';
+  contact_email: string;
+  contact_phone: string;
+  description: string;
+  evidence_urls: string[];
+  existing_lead_id: number | null;
+  already_imported: boolean;
+}
+
+export interface SearchHistoryItem {
+  id: number;
+  keyword: string;
+  country: string;
+  buyer_type: string;
+  mode: string;
+  queries: string[];
+  created_at: string;
+  results_found: number;
+  results_imported: number;
+  api_requests: number;
+  status: string;
+  error: string;
+}
+
+export interface SearchTotals {
+  searches: number;
+  api_requests: number;
+  results_found: number;
+  results_imported: number;
+}
+
 export interface AppSettings {
   api_base_url?: string;
   api_model?: string;
