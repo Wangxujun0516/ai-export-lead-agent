@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, setAuthToken, getAuthToken } from '../api';
 import type { StatsOverview } from '../types';
 import { 
   Users, Star, AlertCircle, MailCheck, Reply, 
@@ -23,6 +23,7 @@ export default function Dashboard() {
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState(getAuthToken());
 
   useEffect(() => {
     loadStats();
@@ -57,6 +58,26 @@ export default function Dashboard() {
         <AlertCircle size={40} className="mx-auto text-red-500 mb-3" />
         <h3 className="font-semibold text-red-700 mb-1">Failed to load dashboard</h3>
         <p className="text-sm text-red-600 mb-4">API request failed: {error}</p>
+        {(error || '').toLowerCase().includes('unauthorized') && (
+          <div className="mb-4 text-left bg-white rounded-lg border border-red-200 p-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1">API Token（Bearer）</label>
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="粘贴 API Token 后点击保存"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono mb-2 focus:outline-none focus:ring-2 focus:ring-primary-500"
+            />
+            <button
+              onClick={() => {
+                if (tokenInput.trim()) { setAuthToken(tokenInput.trim()); loadStats(); }
+              }}
+              className="w-full px-4 py-2 bg-slate-800 text-white rounded-lg text-sm font-medium hover:bg-slate-900"
+            >
+              保存并重试
+            </button>
+          </div>
+        )}
         <button
           onClick={loadStats}
           className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700"
