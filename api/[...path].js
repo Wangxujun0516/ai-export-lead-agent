@@ -751,13 +751,24 @@ function buildQueries({ keyword, country, buyer_type, mode }) {
   }
   return [`${base} ${country}`, `${base} ${country} company`];
 }
+const GENERIC_TITLE = /^(contact( us)?|about( us)?|home( page)?|welcome|products?|services?|store|shop|cart|checkout|login|sign in|register|blog|news|faq|support|privacy( policy)?|terms( of service)?|search|index|dealers?|where to buy)$/i;
+const CONTENT_TITLE = /\b(buying guide|best |how to|reviews?|price list|in your rv|vs\.?\b|types of|what is|compare|explained)\b/i;
+
+function domainLabel(domain) {
+  const parts = String(domain || '').toLowerCase().split('.').filter(Boolean);
+  const secondLevelTlds = ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac'];
+  let idx = parts.length - 1;
+  if (parts.length >= 3 && secondLevelTlds.includes(parts[parts.length - 2])) idx = parts.length - 3;
+  const label = (idx - 1 >= 0 ? parts[idx - 1] : parts[0]) || '';
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : String(domain || 'Unknown');
+}
 function companyNameFromTitle(title, domain) {
   let t = String(title || '').replace(/\s+/g, ' ').trim();
   t = t.split(/\s+[|\-–—]\s+/)[0].trim();
   t = t.replace(/^(home|welcome to|official site of)\s+/i, '').replace(/\s*(official site|home page|homepage)$/i, '').trim();
-  if (t.length >= 2 && t.length <= 90) return t;
-  const root = String(domain || '').split('.')[0] || '';
-  return root ? root.charAt(0).toUpperCase() + root.slice(1) : String(domain || 'Unknown');
+  // Generic page titles and article titles are not company names → fall back to the domain
+  if (t.length >= 2 && t.length <= 90 && !GENERIC_TITLE.test(t) && !CONTENT_TITLE.test(t)) return t;
+  return domainLabel(domain);
 }
 function guessBuyerType(text) {
   const t = String(text || '').toLowerCase();
