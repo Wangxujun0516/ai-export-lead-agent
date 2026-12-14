@@ -12,6 +12,7 @@ const statCards = [
   { key: 'grade_a', label: 'A Grade Leads', icon: Star, color: 'bg-green-500', lightBg: 'bg-green-50' },
   { key: 'grade_b', label: 'B Grade Leads', icon: Star, color: 'bg-amber-500', lightBg: 'bg-amber-50' },
   { key: 'grade_c', label: 'C Grade Leads', icon: Star, color: 'bg-slate-400', lightBg: 'bg-slate-50' },
+  { key: 'ready_to_contact', label: 'Ready to Contact', icon: Users, color: 'bg-indigo-500', lightBg: 'bg-indigo-50' },
   { key: 'pending_followups', label: 'Pending Follow-ups', icon: AlertCircle, color: 'bg-orange-500', lightBg: 'bg-orange-50' },
   { key: 'contacted_leads', label: 'Contacted Leads', icon: MailCheck, color: 'bg-purple-500', lightBg: 'bg-purple-50' },
   { key: 'replied_leads', label: 'Replied Leads', icon: Reply, color: 'bg-cyan-500', lightBg: 'bg-cyan-50' },
