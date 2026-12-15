@@ -1,18 +1,21 @@
 import { Outlet, useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import { AlertCircle } from 'lucide-react';
-
-const pageTitles: Record<string, { title: string; subtitle: string }> = {
-  '/': { title: 'Dashboard', subtitle: 'Overview of your lead generation pipeline' },
-  '/find-buyers': { title: 'Find Buyers', subtitle: 'Add new potential customers to your pipeline' },
-  '/analysis': { title: 'Lead Analysis', subtitle: 'AI-powered buyer research and scoring' },
-  '/email': { title: 'Email Generator', subtitle: 'Generate personalized outreach emails' },
-  '/crm': { title: 'CRM', subtitle: 'Manage and track all your leads' },
-  '/settings': { title: 'Settings', subtitle: 'Configure your product and AI integration' },
-};
+import { useI18n } from '../i18n';
 
 export default function Layout() {
+  const { t } = useI18n();
   const location = useLocation();
+
+  // pageTitles — use t() so switching language updates instantly
+  const pageTitles: Record<string, { title: string; subtitle: string }> = {
+    '/': { title: t('layout.dashboard_title'), subtitle: t('layout.dashboard_subtitle') },
+    '/find-buyers': { title: t('layout.find_buyers_title'), subtitle: t('layout.find_buyers_subtitle') },
+    '/analysis': { title: t('layout.analysis_title'), subtitle: t('layout.analysis_subtitle') },
+    '/email': { title: t('layout.email_title'), subtitle: t('layout.email_subtitle') },
+    '/crm': { title: t('layout.crm_title'), subtitle: t('layout.crm_subtitle') },
+    '/settings': { title: t('layout.settings_title'), subtitle: t('layout.settings_subtitle') },
+  };
   const current = pageTitles[location.pathname] || pageTitles['/'];
 
   return (
@@ -30,7 +33,7 @@ export default function Layout() {
             <div className="flex items-center gap-3">
               <div className="bg-amber-50 border border-amber-200 text-amber-700 px-3 py-1.5 rounded-lg text-xs flex items-center gap-2">
                 <AlertCircle size={14} />
-                Mock AI Mode Active
+                {t('layout.mock_ai_active')}
               </div>
             </div>
           </div>
