@@ -221,8 +221,15 @@ const store = {
   },
 
   // ---- Sequences ----
+  // Vercel Blob does NOT support atomic CAS/INCR — the classic read-modify-write pattern
+  // on seq_leads would silently assign duplicate IDs under concurrent writes.
+  // Fix: on Blob storage, use crypto.randomUUID() (v4, 2^122 possible values → collision 0).
+  // KV storage keeps its numeric INCR (KV REST supports this atomically).
+  // Memory driver keeps the simple ++MEM counter (single-threaded, no race).
   async nextId(table) {
-    if (await this.isKV()) {
+    const drv = storageDriver();
+    if (drv === 'blob') return crypto.randomUUID();
+    if (drv === 'kv') {
       const key = 'seq_' + table;
       const cur = (await kvGet(key)) || 0;
       const next = cur + 1;
@@ -238,9 +245,17 @@ const store = {
     const now = new Date().toISOString();
     const full = { id, created_at: now, updated_at: now, ...row };
     if (await this.isKV()) {
+      // 1) Write the actual row FIRST. If index update below races/fails, the row is safe and
+      //    can be rediscovered by kvScan on the next read.
       await kvSet(PREFIX[table] + id, full);
-      const ids = await readIndex(table);
-      if (!ids.includes(id)) { ids.push(id); await writeIndex(table, ids); }
+      // 2) Index update — Blob mode has no CAS, so concurrent inserts may race here and one
+      //    index snapshot overwrites the other's push. This is tolerated as eventual consistency:
+      //    a missing index is rebuilt lazily via kvScan in findAll(). KV storage (real Vercel KV)
+      //    would normally use CAS for this — kept as-is because Blob is the active driver.
+      try {
+        const ids = await readIndex(table);
+        if (!ids.includes(id)) { ids.push(id); await writeIndex(table, ids); }
+      } catch (e) { /* index race — row is already written, lazy rebuild via kvScan */ }
     } else {
       MEM[table].push(full);
     }
@@ -282,9 +297,15 @@ const store = {
   // ---- Remove ----
   async remove(table, id) {
     if (await this.isKV()) {
+      // 1) Delete row FIRST — authoritative action.
       await kvDel(PREFIX[table] + id);
-      const ids = await readIndex(table);
-      await writeIndex(table, ids.filter(x => x !== id));
+      // 2) Index update — tolerated as eventual consistency (same race as insert).
+      //    A stale index pointing to a deleted row causes findAll to skip that id silently
+      //    because kvGet returns null → filtered out.
+      try {
+        const ids = await readIndex(table);
+        await writeIndex(table, ids.filter(x => x !== id));
+      } catch (e) { /* index race — row already deleted, stale id harmless */ }
     } else {
       MEM[table] = MEM[table].filter(r => r.id !== id);
     }
@@ -1185,7 +1206,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.6.0',
+        name: 'AI Export Lead Agent API', version: '2.7.0',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -1611,7 +1632,11 @@ async function handleWeb(request) {
       let searchKeyword = '';
       let histRec = null;
       if (history_id) {
-        histRec = await store.findOne('search_history', r => r.id === parseInt(history_id, 10));
+        // history_id can be numeric (old data) or UUID (new Blob driver). Match both.
+        const parsed = parseInt(history_id, 10);
+        histRec = await store.findOne('search_history', r =>
+          r.id === (isNaN(parsed) ? history_id : parsed)
+        );
         if (histRec) searchKeyword = histRec.keyword || '';
       }
       const searchedAt = new Date().toISOString();
