@@ -44,7 +44,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
         <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-xl p-6 space-y-4">
           <div className="text-center">
             <h2 className="font-semibold text-slate-800">{t('login.title')}</h2>
-            <p className="text-xs text-slate-500 mt-1">Session stays valid for 7 days</p>
+            <p className="text-xs text-slate-500 mt-1">{t('login.session_validity')}</p>
           </div>
 
           {error && (
@@ -80,7 +80,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
         </form>
 
         <p className="text-center text-xs text-primary-400 mt-6">
-          Secure access · HttpOnly session cookie
+          {t('login.secure_access')}
         </p>
       </div>
     </div>
