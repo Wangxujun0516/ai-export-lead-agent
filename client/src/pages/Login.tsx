@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { Lock, Sparkles, Loader2, AlertCircle } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 export default function Login({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -17,7 +19,10 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
       setPassword('');
       onSuccess();
     } catch (err: any) {
-      setError(err?.message || 'Login failed');
+      let msg = err?.message || 'Login failed';
+      if (msg === 'Incorrect password') msg = t('login.wrong_password');
+      if (msg === 'Auth not configured') msg = t('login.no_auth');
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -38,7 +43,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
 
         <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-xl p-6 space-y-4">
           <div className="text-center">
-            <h2 className="font-semibold text-slate-800">Sign in</h2>
+            <h2 className="font-semibold text-slate-800">{t('login.title')}</h2>
             <p className="text-xs text-slate-500 mt-1">Session stays valid for 7 days</p>
           </div>
 
@@ -50,7 +55,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
           )}
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Password</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('login.password')}</label>
             <div className="relative">
               <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -70,7 +75,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary-600 text-white rounded-lg text-sm font-medium hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {loading && <Loader2 size={16} className="animate-spin" />}
-            {loading ? 'Signing in...' : 'Sign in'}
+            {loading ? t('login.loading') : t('login.submit')}
           </button>
         </form>
 
