@@ -11,17 +11,19 @@ import {
   LogOut
 } from 'lucide-react';
 import { api } from '../api';
-
-const navItems = [
-  { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
-  { path: '/find-buyers', icon: UserPlus, label: 'Find Buyers' },
-  { path: '/analysis', icon: LineChart, label: 'Lead Analysis' },
-  { path: '/email', icon: Mail, label: 'Email Generator' },
-  { path: '/crm', icon: Users, label: 'CRM' },
-  { path: '/settings', icon: Settings, label: 'Settings' },
-];
+import { useI18n } from '../i18n';
 
 export default function Sidebar() {
+  const { t } = useI18n();
+
+  const navItems = [
+    { path: '/', icon: LayoutDashboard, label: t('nav.dashboard') },
+    { path: '/find-buyers', icon: UserPlus, label: t('nav.find_buyers') },
+    { path: '/analysis', icon: LineChart, label: t('nav.lead_analysis') },
+    { path: '/email', icon: Mail, label: t('nav.email_generator') },
+    { path: '/crm', icon: Users, label: t('nav.crm') },
+    { path: '/settings', icon: Settings, label: t('nav.settings') },
+  ];
   return (
     <aside className="w-64 bg-primary-900 text-white flex flex-col h-screen fixed left-0 top-0">
       {/* Logo */}
