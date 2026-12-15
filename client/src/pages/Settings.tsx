@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { api, getAuthToken, setAuthToken, clearAuthToken } from '../api';
 import type { AppSettings, SearchTotals } from '../types';
 import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield, Search, MessageSquare } from 'lucide-react';
-import { useI18n, Locale, AiOutputLang } from '../i18n';
+import { useI18n } from '../i18n';
+import type { Locale, AiOutputLang } from '../i18n';
 
 export default function Settings() {
   const { t, ui, setUi, ai, setAi } = useI18n();
