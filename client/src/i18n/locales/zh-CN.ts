@@ -446,6 +446,7 @@ export const zhCN: { [key: string]: string } = {
   // === LOGIN EXTRA ===
   'login.session_validity': '会话有效期 7 天',
   'login.secure_access': '安全访问 · HttpOnly 会话 Cookie',
+  'login.password_placeholder': '输入访问密码',
 
   // === APP / COMMON ===
   'app.loading': '加载中...',
