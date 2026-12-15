@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api';
 import type { Lead } from '../types';
+import { useI18n } from '../i18n';
 import { Search, Mail, Loader2, Copy, Save, RotateCcw, Check, Edit3, FileText } from 'lucide-react';
 
 interface EmailVariant {
@@ -23,6 +24,7 @@ const emailTypes = [
 ];
 
 export default function EmailGeneratorPage() {
+  const { t } = useI18n();
   const [leads, setLeads] = useState<Lead[]>([]);
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
   const [emails, setEmails] = useState<GeneratedEmails | null>(null);
@@ -70,7 +72,7 @@ export default function EmailGeneratorPage() {
     try {
       const res: any = await api.generateEmails(selectedLead.id);
       setEmails(res.data);
-      setMessage({ type: 'success', text: `Emails generated (${res.mode} mode)` });
+      setMessage({ type: 'success', text: t('eg.emails_generated', { mode: res.mode }) });
       setTimeout(() => setMessage(null), 3000);
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message });
@@ -81,7 +83,7 @@ export default function EmailGeneratorPage() {
 
   async function saveEmail() {
     if (!selectedLead || !editedSubject || !editedContent) {
-      setMessage({ type: 'error', text: 'Subject and content are required' });
+      setMessage({ type: 'error', text: t('eg.email_save_err') });
       return;
     }
     try {
@@ -91,7 +93,7 @@ export default function EmailGeneratorPage() {
         subject: editedSubject,
         content: editedContent,
       });
-      setMessage({ type: 'success', text: 'Email saved to CRM!' });
+      setMessage({ type: 'success', text: t('eg.email_saved') });
       setTimeout(() => setMessage(null), 3000);
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message });
@@ -104,7 +106,7 @@ export default function EmailGeneratorPage() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      setMessage({ type: 'error', text: 'Failed to copy' });
+      setMessage({ type: 'error', text: t('eg.copy_fail') });
     }
   }
 
@@ -118,25 +120,25 @@ export default function EmailGeneratorPage() {
       <div className="lg:col-span-1">
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="p-4 border-b border-slate-200">
-            <h3 className="font-semibold text-slate-800 mb-3">选择客户</h3>
+            <h3 className="font-semibold text-slate-800 mb-3">{t('eg.select_customer')}</h3>
             <div className="relative">
               <Search size={16} className="absolute left-3 top-2.5 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search leads..."
+                placeholder={t('eg.search_leads')}
                 className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
           </div>
           <div className="max-h-[600px] overflow-y-auto">
             {loading ? (
-              <div className="p-4 text-center text-slate-400 text-sm">Loading...</div>
+              <div className="p-4 text-center text-slate-400 text-sm">{t('eg.loading')}</div>
             ) : filteredLeads.length === 0 ? (
               <div className="p-8 text-center">
                 <Mail size={32} className="mx-auto text-slate-300 mb-2" />
-                <p className="text-sm text-slate-500">No leads found</p>
+                <p className="text-sm text-slate-500">{t('eg.no_leads')}</p>
               </div>
             ) : (
               filteredLeads.map((lead) => (
@@ -148,7 +150,7 @@ export default function EmailGeneratorPage() {
                   }`}
                 >
                   <p className="font-medium text-sm text-slate-800 truncate">{lead.company_name}</p>
-                  <p className="text-xs text-slate-500 mt-0.5">{lead.target_product || 'No product'} • {lead.country || ''}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">{lead.target_product || t('eg.no_product')} • {lead.country || ''}</p>
                 </button>
               ))
             )}
@@ -171,8 +173,8 @@ export default function EmailGeneratorPage() {
         {!selectedLead ? (
           <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
             <Mail size={48} className="mx-auto text-slate-300 mb-4" />
-            <h3 className="font-semibold text-slate-700 mb-2">请先选择一个客户</h3>
-            <p className="text-sm text-slate-500">从左侧列表选择一个客户生成开发信</p>
+            <h3 className="font-semibold text-slate-700 mb-2">{t('eg.pick_customer')}</h3>
+            <p className="text-sm text-slate-500">{t('eg.pick_customer_hint')}</p>
           </div>
         ) : (
           <>
@@ -182,7 +184,7 @@ export default function EmailGeneratorPage() {
                 <div>
                   <h2 className="text-xl font-bold text-slate-800">{selectedLead.company_name}</h2>
                   <p className="text-sm text-slate-500 mt-1">
-                    Product: {selectedLead.target_product || 'Not specified'} | Grade: {selectedLead.lead_grade} | Status: {selectedLead.lead_status}
+                    {t('eg.product')}: {selectedLead.target_product || t('eg.not_specified')} | {t('eg.grade')}: {selectedLead.lead_grade} | {t('eg.status')}: {selectedLead.lead_status}
                   </p>
                 </div>
                 <button
@@ -191,7 +193,7 @@ export default function EmailGeneratorPage() {
                   className="bg-primary-600 text-white px-5 py-2.5 rounded-lg text-sm font-medium hover:bg-primary-700 transition-colors disabled:opacity-50 flex items-center gap-2"
                 >
                   {generating ? <Loader2 size={16} className="animate-spin" /> : <Mail size={16} />}
-                  {generating ? 'Generating...' : emails ? '重新生成' : 'Generate Emails'}
+                  {generating ? t('eg.generating') : emails ? t('eg.regenerate') : t('eg.generate')}
                 </button>
               </div>
             </div>
@@ -220,7 +222,7 @@ export default function EmailGeneratorPage() {
                   {/* Mock badge */}
                   {emails.is_mock && (
                     <div className="bg-amber-50 border-b border-amber-200 px-6 py-2 text-xs text-amber-700 flex items-center gap-2">
-                      ⚠️ Generated in Mock AI mode - customize with your company details
+                      {t('eg.mock_warn')}
                     </div>
                   )}
 
@@ -228,7 +230,7 @@ export default function EmailGeneratorPage() {
                   <div className="p-6 space-y-4">
                     {/* Subject */}
                     <div>
-                      <label className="block text-xs font-medium text-slate-500 mb-1.5">Subject</label>
+                      <label className="block text-xs font-medium text-slate-500 mb-1.5">{t('eg.subject')}</label>
                       <input
                         type="text"
                         value={editedSubject}
@@ -242,7 +244,7 @@ export default function EmailGeneratorPage() {
 
                     {/* Content */}
                     <div>
-                      <label className="block text-xs font-medium text-slate-500 mb-1.5">Email Content</label>
+                      <label className="block text-xs font-medium text-slate-500 mb-1.5">{t('eg.email_content')}</label>
                       <textarea
                         value={editedContent}
                         onChange={(e) => setEditedContent(e.target.value)}
@@ -256,7 +258,7 @@ export default function EmailGeneratorPage() {
 
                     {/* Placeholder tips */}
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-xs text-blue-700">
-                      💡 占位符提示: <code className="bg-blue-100 px-1.5 py-0.5 rounded">[Your Name]</code>, <code className="bg-blue-100 px-1.5 py-0.5 rounded">[Your Company]</code> 等
+                      {t('eg.placeholder_tip')}
                     </div>
 
                     {/* Action buttons */}
@@ -268,21 +270,21 @@ export default function EmailGeneratorPage() {
                         }`}
                       >
                         <Edit3 size={14} />
-                        {editing ? 'Done Editing' : 'Edit Email'}
+                        {editing ? t('eg.done_editing') : t('eg.edit_email')}
                       </button>
                       <button
                         onClick={copyEmail}
                         className="bg-primary-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary-700 flex items-center gap-2"
                       >
                         {copied ? <Check size={14} /> : <Copy size={14} />}
-                        {copied ? 'Copied!' : 'Copy'}
+                        {copied ? t('eg.copied') : t('eg.copy')}
                       </button>
                       <button
                         onClick={saveEmail}
                         className="bg-accent-500 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-accent-600 flex items-center gap-2"
                       >
                         <Save size={14} />
-                        Save to CRM
+                        {t('eg.save_to_crm')}
                       </button>
                       <button
                         onClick={generateEmails}
@@ -290,7 +292,7 @@ export default function EmailGeneratorPage() {
                         className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 flex items-center gap-2 disabled:opacity-50"
                       >
                         <RotateCcw size={14} />
-                        Regenerate
+                        {t('eg.regenerate')}
                       </button>
                     </div>
                   </div>
@@ -299,15 +301,15 @@ export default function EmailGeneratorPage() {
             ) : (
               <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
                 <FileText size={48} className="mx-auto text-slate-300 mb-4" />
-                <h3 className="font-semibold text-slate-700 mb-2">No emails generated yet</h3>
-                <p className="text-sm text-slate-500 mb-4">Click "Generate Emails" to create personalized outreach messages for this lead</p>
+                <h3 className="font-semibold text-slate-700 mb-2">{t('eg.no_emails_yet')}</h3>
+                <p className="text-sm text-slate-500 mb-4">{t('eg.no_emails_hint')}</p>
                 <button
                   onClick={generateEmails}
                   disabled={generating}
                   className="bg-primary-600 text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-primary-700 disabled:opacity-50 flex items-center gap-2 mx-auto"
                 >
                   {generating ? <Loader2 size={16} className="animate-spin" /> : <Mail size={16} />}
-                  {generating ? 'Generating...' : 'Generate Emails'}
+                  {generating ? t('eg.generating') : t('eg.generate')}
                 </button>
               </div>
             )}
