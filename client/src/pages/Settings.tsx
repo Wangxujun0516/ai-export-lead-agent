@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { api, getAuthToken, setAuthToken, clearAuthToken } from '../api';
 import type { AppSettings, SearchTotals } from '../types';
-import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield, Search } from 'lucide-react';
+import { Save, Key, Package, Globe, Check, Lock, Loader2, AlertTriangle, Zap, Palette, Shield, Search, MessageSquare } from 'lucide-react';
+import { useI18n, Locale, AiOutputLang } from '../i18n';
 
 export default function Settings() {
+  const { t, ui, setUi, ai, setAi } = useI18n();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [form, setForm] = useState({
     api_base_url: '',
@@ -96,7 +98,7 @@ export default function Settings() {
       
       await api.updateSettings(updateData);
       await loadSettings();
-      setMessage({ type: 'success', text: 'Settings saved successfully!' });
+      setMessage({ type: 'success', text: t('set.saved') });
       setTimeout(() => setMessage(null), 3000);
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message });
@@ -111,12 +113,12 @@ export default function Settings() {
     try {
       const res: any = await api.testConnection();
       if (res.success && res.data?.success) {
-        setTestResult({ success: true, message: `✅ Connected! Model: ${res.data.model}, Latency: ${res.data.latency_ms}ms` });
+        setTestResult({ success: true, message: t('set.connected', { model: res.data.model, latency: res.data.latency_ms }) });
       } else {
-        setTestResult({ success: false, message: `❌ Failed: ${res.data?.error || res.error || 'Unknown'}` });
+        setTestResult({ success: false, message: t('set.failed', { msg: res.data?.error || res.error || 'Unknown' }) });
       }
     } catch (err: any) {
-      setTestResult({ success: false, message: `❌ Error: ${err.message}` });
+      setTestResult({ success: false, message: t('set.error', { msg: err.message }) });
     } finally {
       setTesting(false);
     }
@@ -143,12 +145,12 @@ export default function Settings() {
         )}
         <div>
           <h3 className={`font-semibold ${settings?.is_mock_mode ? 'text-amber-800' : 'text-green-800'}`}>
-            {settings?.is_mock_mode ? 'Mock AI Mode Active' : 'Real AI Mode Active'}
+            {settings?.is_mock_mode ? t('set.mock_mode') : t('set.real_mode')}
           </h3>
           <p className={`text-sm mt-1 ${settings?.is_mock_mode ? 'text-amber-700' : 'text-green-700'}`}>
             {settings?.is_mock_mode 
-              ? 'Configure your AI API key below to use real AI analysis. All features work in Mock mode, but analysis results are generated locally.' 
-              : 'AI API is configured. Analysis and email generation will use real AI models.'
+              ? t('set.mock_hint') 
+              : t('set.real_hint')
             }
           </p>
         </div>
@@ -173,13 +175,13 @@ export default function Settings() {
             <Package size={20} className="text-blue-600" />
           </div>
           <div>
-            <h3 className="font-semibold text-slate-800">Product Configuration</h3>
-            <p className="text-xs text-slate-500">Define what product you're exporting</p>
+            <h3 className="font-semibold text-slate-800">{t('set.prod_config')}</h3>
+            <p className="text-xs text-slate-500">{t('set.prod_config_hint')}</p>
           </div>
         </div>
         <div className="p-5 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Product Name</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.product_name')}</label>
             <input
               type="text"
               value={form.product_name}
@@ -188,7 +190,7 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Product Description</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.product_desc')}</label>
             <textarea
               value={form.product_description}
               onChange={(e) => updateField('product_description', e.target.value)}
@@ -206,13 +208,13 @@ export default function Settings() {
             <Globe size={20} className="text-green-600" />
           </div>
           <div>
-            <h3 className="font-semibold text-slate-800">Target Markets</h3>
-            <p className="text-xs text-slate-500">Comma-separated country names</p>
+            <h3 className="font-semibold text-slate-800">{t('set.target_markets')}</h3>
+            <p className="text-xs text-slate-500">{t('set.target_markets_hint')}</p>
           </div>
         </div>
         <div className="p-5 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Target Countries</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.target_countries')}</label>
             <textarea
               value={form.target_markets}
               onChange={(e) => updateField('target_markets', e.target.value)}
@@ -222,7 +224,7 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">Target Company Types</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.target_company_types')}</label>
             <textarea
               value={form.target_company_types}
               onChange={(e) => updateField('target_company_types', e.target.value)}
@@ -241,18 +243,18 @@ export default function Settings() {
             <Shield size={20} className="text-green-600" />
           </div>
           <div>
-            <h3 className="font-semibold text-slate-800">API Access Token</h3>
-            <p className="text-xs text-slate-500">Bearer token required to call the API. Stored locally in your browser session only.</p>
+            <h3 className="font-semibold text-slate-800">{t('set.api_token')}</h3>
+            <p className="text-xs text-slate-500">{t('set.api_token_hint')}</p>
           </div>
         </div>
         <div className="p-5 space-y-3">
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Auth Token (Bearer)</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">{t('set.auth_token')}</label>
             <input
               type="password"
               value={apiToken}
               onChange={(e) => setApiToken(e.target.value)}
-              placeholder="Enter your API token..."
+              placeholder={t('set.enter_token')}
               className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
             />
           </div>
@@ -261,28 +263,28 @@ export default function Settings() {
               onClick={() => {
                 if (apiToken.trim()) {
                   setAuthToken(apiToken.trim());
-                  setTokenSavedMsg('✅ Token saved');
+                  setTokenSavedMsg(t('set.token_saved'));
                 } else {
                   clearAuthToken();
-                  setTokenSavedMsg('Token cleared');
+                  setTokenSavedMsg(t('set.token_cleared'));
                 }
                 setTimeout(() => setTokenSavedMsg(''), 3000);
               }}
               className="px-4 py-2 bg-slate-800 text-white rounded-lg text-sm font-medium hover:bg-slate-900"
             >
-              Save Token
+              {t('set.save_token')}
             </button>
             {apiToken && (
               <button
-                onClick={() => { setApiToken(''); clearAuthToken(); setTokenSavedMsg('Token cleared'); setTimeout(() => setTokenSavedMsg(''), 3000); }}
+                onClick={() => { setApiToken(''); clearAuthToken(); setTokenSavedMsg(t('set.token_cleared')); setTimeout(() => setTokenSavedMsg(''), 3000); }}
                 className="px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-medium hover:bg-red-100"
               >
-                Clear
+                {t('set.clear')}
               </button>
             )}
             {tokenSavedMsg && <span className="text-sm text-green-600">{tokenSavedMsg}</span>}
           </div>
-          <p className="text-xs text-slate-400">💡 This is the token your backend expects (set via Vercel env <code className="bg-slate-100 px-1 rounded">AUTH_TOKEN</code>). Without it, all API calls return 401.</p>
+          <p className="text-xs text-slate-400">{t('set.token_note')}</p>
         </div>
       </div>
 
@@ -293,19 +295,19 @@ export default function Settings() {
             <Search size={20} className={serper?.configured ? 'text-green-600' : 'text-amber-600'} />
           </div>
           <div className="flex-1">
-            <h3 className="font-semibold text-slate-800">Serper 搜索 API</h3>
-            <p className="text-xs text-slate-500">AI 搜索真实买家的数据源（Google 搜索），Key 只存放在服务端环境变量</p>
+            <h3 className="font-semibold text-slate-800">{t('set.serper_title')}</h3>
+            <p className="text-xs text-slate-500">{t('set.serper_hint')}</p>
           </div>
           {serperLoading ? (
             <span className="text-xs text-slate-400 flex items-center gap-1">
-              <Loader2 size={12} className="animate-spin" /> 读取中...
+              <Loader2 size={12} className="animate-spin" /> {t('set.loading')}
             </span>
           ) : serper && (
             <span className={`px-2 py-1 rounded text-xs font-medium flex items-center gap-1 ${
               serper.configured ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'
             }`}>
               {serper.configured ? <Check size={12} /> : <AlertTriangle size={12} />}
-              {serper.configured ? '已配置' : '未配置'}
+              {serper.configured ? t('set.serper_configured') : t('set.serper_not_configured')}
             </span>
           )}
         </div>
@@ -313,35 +315,29 @@ export default function Settings() {
           {serper && !serper.configured && (
             <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-start gap-2">
               <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-              <span>
-                未配置。需要在 Vercel 项目的环境变量中新增
-                <code className="bg-amber-100 px-1 rounded mx-1">SERPER_API_KEY</code>
-                后重新部署。未配置时搜索接口返回 503，且不会返回模拟数据。
-              </span>
+              <span>{t('set.serper_need_config')}</span>
             </div>
           )}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="bg-slate-50 rounded-lg p-3 text-center">
               <p className="text-xl font-bold text-slate-800">{serper?.totals.searches ?? 0}</p>
-              <p className="text-xs text-slate-500">累计搜索次数</p>
+              <p className="text-xs text-slate-500">{t('set.total_searches')}</p>
             </div>
             <div className="bg-slate-50 rounded-lg p-3 text-center">
               <p className="text-xl font-bold text-slate-800">{serper?.totals.api_requests ?? 0}</p>
-              <p className="text-xs text-slate-500">累计 API 请求</p>
+              <p className="text-xs text-slate-500">{t('set.total_api_requests')}</p>
             </div>
             <div className="bg-slate-50 rounded-lg p-3 text-center">
               <p className="text-xl font-bold text-slate-800">{serper?.totals.results_found ?? 0}</p>
-              <p className="text-xs text-slate-500">累计结果数</p>
+              <p className="text-xs text-slate-500">{t('set.total_results')}</p>
             </div>
             <div className="bg-slate-50 rounded-lg p-3 text-center">
               <p className="text-xl font-bold text-slate-800">{serper?.totals.results_imported ?? 0}</p>
-              <p className="text-xs text-slate-500">累计导入数</p>
+              <p className="text-xs text-slate-500">{t('set.total_imported')}</p>
             </div>
           </div>
           <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg border border-slate-100">
-            🔒 出于安全考虑，这里不提供 API Key 输入框。Key 只允许配置在服务端环境变量
-            <code className="bg-slate-100 px-1 rounded mx-1">SERPER_API_KEY</code>
-            中，前端永远不会接触明文 Key。
+            {t('set.serper_note')}
           </p>
         </div>
       </div>
@@ -353,21 +349,21 @@ export default function Settings() {
             <Key size={20} className="text-purple-600" />
           </div>
           <div className="flex-1">
-            <h3 className="font-semibold text-slate-800">AI API Configuration</h3>
-            <p className="text-xs text-slate-500">Configure your AI provider to enable real AI analysis</p>
+            <h3 className="font-semibold text-slate-800">{t('set.ai_api')}</h3>
+            <p className="text-xs text-slate-500">{t('set.ai_api_hint')}</p>
           </div>
           {originalApiKeyConfigured && (
             <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-medium flex items-center gap-1">
-              <Lock size={10} /> API Key Saved
+              <Lock size={10} /> {t('set.api_key_saved')}
             </span>
           )}
         </div>
         <div className="p-5 space-y-4">
           <p className="text-xs text-slate-500 bg-blue-50 p-3 rounded-lg border border-blue-100">
-            💡 兼容 OpenAI 格式的 API。支持 OpenAI、Azure OpenAI、Groq、Together AI 等。API Key 仅保存在后端，不会暴露给前端。
+            {t('set.ai_api_note')}
           </p>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">API Base URL</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.api_base_url')}</label>
             <input
               type="text"
               value={form.api_base_url}
@@ -377,7 +373,7 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">API Model</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.api_model')}</label>
             <input
               type="text"
               value={form.api_model}
@@ -387,17 +383,17 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">API Key</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">{t('set.api_key')}</label>
             <div className="relative">
               <input
                 type="password"
                 value={form.api_key}
                 onChange={(e) => updateField('api_key', e.target.value)}
-                placeholder={originalApiKeyConfigured ? 'Leave blank to keep existing key' : 'sk-...'}
+                placeholder={originalApiKeyConfigured ? t('set.api_key_keep') : 'sk-...'}
                 className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono"
               />
             </div>
-            <p className="text-xs text-slate-500 mt-1">🔒 Your API Key is stored securely on the server and never sent to the browser.</p>
+            <p className="text-xs text-slate-500 mt-1">{t('set.api_key_note')}</p>
           </div>
         </div>
       </div>
@@ -406,9 +402,9 @@ export default function Settings() {
       <div className="bg-white rounded-xl border border-slate-200 p-5">
         <h4 className="font-semibold text-slate-800 mb-3 flex items-center gap-2">
           <Zap size={16} className="text-amber-600" />
-          Test AI Connection
+          {t('set.test_conn')}
         </h4>
-        <p className="text-xs text-slate-500 mb-3">Send a quick ping to your configured AI model to verify API key, endpoint, and network connectivity.</p>
+        <p className="text-xs text-slate-500 mb-3">{t('set.test_conn_hint')}</p>
         <div className="flex items-center gap-3">
           <button
             onClick={handleTestConnection}
@@ -416,7 +412,7 @@ export default function Settings() {
             className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-200 disabled:opacity-50 flex items-center gap-2"
           >
             {testing ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
-            {testing ? 'Testing...' : 'Test Connection Now'}
+            {testing ? t('set.testing') : t('set.test_conn_now')}
           </button>
           {testResult && (
             <span className={`text-sm ${testResult.success ? 'text-green-600' : 'text-red-600'}`}>
@@ -433,8 +429,8 @@ export default function Settings() {
             <Palette size={20} className="text-orange-600" />
           </div>
           <div>
-            <h3 className="font-semibold text-slate-800">Email Writing Style</h3>
-            <p className="text-xs text-slate-500">Choose how your development emails should sound</p>
+            <h3 className="font-semibold text-slate-800">{t('set.email_style')}</h3>
+            <p className="text-xs text-slate-500">{t('set.email_style_hint')}</p>
           </div>
         </div>
         <div className="p-5">
@@ -443,10 +439,10 @@ export default function Settings() {
             onChange={(e) => updateField('ai_email_style', e.target.value)}
             className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
           >
-            <option value="Professional">Professional — formal, traditional B2B tone</option>
-            <option value="Concise">Concise — short, direct, no fluff</option>
-            <option value="Consultative">Consultative — advisor-style, problem-solution focused</option>
-            <option value="Friendly">Friendly — warmer, more conversational</option>
+            <option value="Professional">{t('set.style_professional')}</option>
+            <option value="Concise">{t('set.style_concise')}</option>
+            <option value="Consultative">{t('set.style_consultative')}</option>
+            <option value="Friendly">{t('set.style_friendly')}</option>
           </select>
         </div>
       </div>
@@ -454,12 +450,12 @@ export default function Settings() {
       {/* Scoring Keywords */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="p-5 border-b border-slate-200">
-          <h3 className="font-semibold text-slate-800">Scoring Keywords</h3>
-          <p className="text-xs text-slate-500">Comma-separated keywords used in lead scoring. Adapt when switching products/industries.</p>
+          <h3 className="font-semibold text-slate-800">{t('set.scoring_keywords')}</h3>
+          <p className="text-xs text-slate-500">{t('set.scoring_hint')}</p>
         </div>
         <div className="p-5 space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Product Match (30 pts)</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">{t('set.keyword_match')}</label>
             <input
               type="text"
               value={form.product_keywords}
@@ -469,7 +465,7 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Importer/Distributor (25 pts)</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">{t('set.keyword_importer')}</label>
             <input
               type="text"
               value={form.importer_keywords}
@@ -479,7 +475,7 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-500 mb-1">Industry Relevance (20 pts)</label>
+            <label className="block text-xs font-medium text-slate-500 mb-1">{t('set.keyword_industry')}</label>
             <input
               type="text"
               value={form.industry_keywords}
@@ -491,11 +487,57 @@ export default function Settings() {
         </div>
       </div>
 
+      {/* Interface Language */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
+          <div className="w-10 h-10 bg-indigo-100 rounded-lg flex items-center justify-center">
+            <Globe size={20} className="text-indigo-600" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-800">{t('set.language')}</h3>
+            <p className="text-xs text-slate-500">{t('set.language_hint')}</p>
+          </div>
+        </div>
+        <div className="p-5">
+          <select
+            value={ui}
+            onChange={(e) => setUi(e.target.value as Locale)}
+            className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="en-US">{t('set.lang_english')}</option>
+            <option value="zh-CN">{t('set.lang_chinese')}</option>
+          </select>
+        </div>
+      </div>
+
+      {/* AI Output Language */}
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex items-center gap-3">
+          <div className="w-10 h-10 bg-teal-100 rounded-lg flex items-center justify-center">
+            <MessageSquare size={20} className="text-teal-600" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-800">{t('set.ai_output_lang')}</h3>
+            <p className="text-xs text-slate-500">{t('set.ai_output_lang_hint')}</p>
+          </div>
+        </div>
+        <div className="p-5">
+          <select
+            value={ai}
+            onChange={(e) => setAi(e.target.value as AiOutputLang)}
+            className="w-full px-4 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+          >
+            <option value="English">{t('set.ai_output_english')}</option>
+            <option value="简体中文">{t('set.ai_output_chinese')}</option>
+          </select>
+        </div>
+      </div>
+
       {/* Save Button */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 flex items-center justify-between">
         <div>
-          <h4 className="font-semibold text-slate-800">Save Changes</h4>
-          <p className="text-xs text-slate-500 mt-0.5">Save your configuration changes to the server</p>
+          <h4 className="font-semibold text-slate-800">{t('set.save_changes')}</h4>
+          <p className="text-xs text-slate-500 mt-0.5">{t('set.save_changes_hint')}</p>
         </div>
         <button
           onClick={handleSave}
@@ -503,7 +545,7 @@ export default function Settings() {
           className="bg-primary-600 text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-primary-700 disabled:opacity-50 flex items-center gap-2"
         >
           {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-          {saving ? 'Saving...' : 'Save Settings'}
+          {saving ? t('set.saving') : t('set.save_changes')}
         </button>
       </div>
     </div>
