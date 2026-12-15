@@ -922,8 +922,13 @@ function extractContactsFromHtml(html) {
   return { emails, phones };
 }
 
-async function fetchTextLimited(url, timeoutMs = 5000, maxBytes = 300000) {
+async function fetchTextLimited(url, timeoutMs = 4000, maxBytes = 300000, extraSignal) {
   const ctrl = new AbortController();
+  // If caller-supplied signal is already aborted or fires later, propagate into this fetch
+  if (extraSignal) {
+    if (extraSignal.aborted) ctrl.abort();
+    else extraSignal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
@@ -953,8 +958,9 @@ async function fetchTextLimited(url, timeoutMs = 5000, maxBytes = 300000) {
   }
 }
 
-// Public pages only: homepage, contact, about. Max 3 fetches / 5s each / 300KB each.
-async function enrichCompany(domain) {
+// Public pages only: homepage, contact, about. Max 3 fetches / 4s each / 300KB each.
+// Accepts an optional AbortSignal (from caller's budget controller) that cancels in-flight fetches.
+async function enrichCompany(domain, signal) {
   const base = `https://${domain}`;
   const candidates = [base, `${base}/contact`, `${base}/contact-us`, `${base}/about`, `${base}/about-us`];
   const emails = [];
@@ -963,10 +969,16 @@ async function enrichCompany(domain) {
   let description = '';
   let fetches = 0;
   for (const pageUrl of candidates) {
+    // Quick bail if caller's budget controller already fired
+    if (signal && signal.aborted) break;
     if (fetches >= 3 || emails.length >= 2) break;
-    const res = await fetchTextLimited(pageUrl);
+    const res = await fetchTextLimited(pageUrl, 4000, 300000, signal);
     fetches++;
-    if (!res.ok || !res.html) continue;
+    // fetchTextLimited returns { ok: false, error: ... } when aborted or timed out
+    if (!res.ok || !res.html) {
+      if (signal && signal.aborted) break;  // budget exhausted — stop trying further pages
+      continue;
+    }
     evidence.push(pageUrl);
     if (!description) {
       const m = res.html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']{10,400})["']/i);
@@ -1173,7 +1185,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.5.0',
+        name: 'AI Export Lead Agent API', version: '2.6.0',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -1417,15 +1429,20 @@ async function handleWeb(request) {
       const limit = Math.max(1, Math.min(parseInt(num_results, 10) || 10, 20));
       const queries = buildQueries({ keyword, country, buyer_type, mode }).slice(0, 2);
       const glCode = glFor(country);
-      let apiRequests = 0;
+      // Run both Serper queries in parallel — worst-case = 12s (single timeout), not 24s serial.
+      const serperResults = await Promise.allSettled(queries.map(q =>
+        serperSearch(q, { gl: glCode, num: limit, apiKey })
+      ));
       const raw = [];
       let failure = null;
-      for (const query of queries) {
-        try {
-          const items = await serperSearch(query, { gl: glCode, num: limit, apiKey });
+      let apiRequests = 0;
+      for (const result of serperResults) {
+        if (result.status === 'fulfilled') {
           apiRequests++;
-          raw.push(...items);
-        } catch (e) { failure = e; break; }
+          raw.push(...result.value);
+        } else {
+          failure = result.reason;
+        }
       }
       const nowIso = new Date().toISOString();
       if (raw.length === 0 && failure) {
@@ -1470,17 +1487,43 @@ async function handleWeb(request) {
         };
       });
 
+      // ---- Enrich phase (bounded time budget, capped concurrency) ----
+      // Enrich is the #1 cause of Vercel 60s timeouts: up to 5 domains × 5 pages × 4s per page.
+      // We cap targets at 3, run all 3 concurrently (well within Vercel 60s), and impose a hard
+      // total budget of 30s. Each domain has its own AbortController that fires when the overall
+      // budget runs out — this propagates into enrichCompany → fetchTextLimited, correctly stopping
+      // in-flight fetches via controller.abort(). Base search results are always preserved.
+      let enrichStats = { attempted: 0, succeeded: 0, failed: 0, timed_out: 0, skipped: 0 };
+      const ENRICH_TARGETS = 3;
+      const ENRICH_BUDGET_MS = 30_000;
       if (enrich !== false && results.length > 0) {
-        const targets = results.slice(0, 5);   // bounded: top 5 only
-        for (let i = 0; i < targets.length; i += 2) {
-          await Promise.all(targets.slice(i, i + 2).map(async (r) => {
-            const info = await enrichCompany(r.domain);
+        const targets = results.slice(0, ENRICH_TARGETS);
+        enrichStats.attempted = targets.length;
+        const enrichDeadline = Date.now() + ENRICH_BUDGET_MS;
+        // All 3 targets run at once — each takes ≤ 3 pages × 4s = 12s worst case,
+        // so concurrent 3 is ≤ 12s wall time, well within the 30s budget.
+        const enrichPromises = targets.map(async (r) => {
+          if (Date.now() >= enrichDeadline) { enrichStats.timed_out++; return; }
+          const domainCtrl = new AbortController();
+          const budgetTimer = setTimeout(() => domainCtrl.abort(), Math.max(1000, enrichDeadline - Date.now()));
+          try {
+            // Pass domainCtrl.signal so fetchTextLimited can abort in-flight fetches on budget exhaustion
+            const info = await enrichCompany(r.domain, domainCtrl.signal);
             r.contact_email = info.emails[0] || '';
             r.contact_phone = info.phones[0] || '';
             r.description = info.description || '';
             r.evidence_urls = info.evidence;
-          }));
-        }
+            if (domainCtrl.signal.aborted) enrichStats.timed_out++;
+            else enrichStats.succeeded++;
+          } catch (e) {
+            enrichStats.failed++;
+          } finally {
+            clearTimeout(budgetTimer);
+          }
+        });
+        await Promise.allSettled(enrichPromises);
+      } else {
+        enrichStats.skipped = results.length;
       }
 
       for (const r of results) {
@@ -1490,15 +1533,25 @@ async function handleWeb(request) {
         r.verification_status = emailOnSite ? 'Verified' : (hasSiteEvidence || buyerSignal ? 'Inferred' : 'Unknown');
       }
 
+      // Decide overall status: 'ok' if all results enriched normally, 'partial' otherwise
+      const enrichPartial = enrichStats.failed > 0 || enrichStats.timed_out > 0 || enrichStats.succeeded < enrichStats.attempted;
+      const histStatus = (failure || enrichPartial) ? 'partial' : 'ok';
+      const histError = [
+        failure ? failure.message : '',
+        enrichStats.timed_out ? `enrich budget exceeded (${enrichStats.timed_out} domains timed out)` : '',
+        enrichStats.failed ? `enrich errors (${enrichStats.failed} domains)` : ''
+      ].filter(Boolean).join('; ');
+
       const histId = await store.insert('search_history', {
         keyword, country, buyer_type, mode, queries,
         results_found: results.length, results_imported: 0,
-        api_requests: apiRequests, status: failure ? 'partial' : 'ok',
-        error: failure ? failure.message : '', created_at: nowIso, results
+        api_requests: apiRequests, status: histStatus,
+        error: histError || '', created_at: nowIso, results
       });
       return json({ success: true, data: {
         history_id: histId, keyword, country, buyer_type, mode, queries,
-        api_requests: apiRequests, filtered_count: filtered, results
+        api_requests: apiRequests, filtered_count: filtered, results,
+        enrich_stats: enrichStats
       } });
     }
 
