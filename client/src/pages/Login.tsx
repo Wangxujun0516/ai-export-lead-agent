@@ -63,7 +63,7 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoFocus
-                placeholder="Enter your access password"
+                placeholder={t('login.password_placeholder')}
                 className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
               />
             </div>
