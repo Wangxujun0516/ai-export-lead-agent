@@ -635,14 +635,17 @@ const ai = {
   },
 
   // -------- Real AI Analysis --------
-  async realAnalyzeLead(lead) {
+  async realAnalyzeLead(lead, language = 'en') {
     const s = await store.getAllSettings();
     const prod = s.product_name;
+    const langInstruction = language === 'zh'
+      ? '\n\nIMPORTANT: Write ALL your answers in SIMPLIFIED CHINESE (简体中文). Keep company names, product names, website URLs and email addresses in their original form (usually English).\n'
+      : '\n\nIMPORTANT: Write ALL your answers in ENGLISH. Keep company names, product names, website URLs and email addresses in their original form.\n';
     const sys = `You are a careful B2B export researcher for Chinese factory selling "${prod}". 
 You NEVER fabricate facts. You distinguish clearly between: (user_provided), (verified_with_source), (ai_inference), (unknown).
 Do NOT claim a company is an importer/distributor/real buyer unless you have clear evidence from the user's input.
 If website is provided and mentions the target product, note it as "potential competitor" risk flag.
-
+${langInstruction}
 For score_breakdown, return a JSON object with exactly these keys and integer scores (max value each):
 {
   "product_match": { "score": 0-30, "max": 30, "reason": "..." },
@@ -1206,7 +1209,7 @@ async function handleWeb(request) {
         storageLatencyMs = Date.now() - t0;
       }
       return json({
-        name: 'AI Export Lead Agent API', version: '2.8.0',
+        name: 'AI Export Lead Agent API', version: '2.8.1',
         vercel: true,
         storage: driver === 'kv' ? 'vercel_kv' : (driver === 'blob' ? 'vercel_blob' : 'memory'),
         storage_mode: driver,
@@ -1694,10 +1697,12 @@ async function handleWeb(request) {
       if (request.method === 'POST') {
         const lead = await store.findOne('leads', l => l.id === leadId);
         if (!lead) return json({ success: false, error: 'Lead not found' }, 404);
+        // language: 'en' (default) or 'zh' — controls AI analysis output language
+        const aiLang = (body && (body.language || body.ai_language)) === 'zh' ? 'zh' : 'en';
         let analysis, isMock = true, realError = null;
         const mock = () => { analysis = ai.mockAnalyzeLead(lead); };
         if (!await ai.isMockMode()) {
-          try { analysis = await ai.realAnalyzeLead(lead); isMock = false; }
+          try { analysis = await ai.realAnalyzeLead(lead, aiLang); isMock = false; }
           catch (e) { realError = String(e.message || e); mock(); }
         } else mock();
         const id = await store.insert('lead_analysis', { lead_id: leadId, ...analysis });
