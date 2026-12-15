@@ -14,6 +14,15 @@ export function clearAuthToken(): void {
   try { localStorage.removeItem(TOKEN_KEY); } catch { /* noop */ }
 }
 
+// AI Output Language — "English" | "简体中文". Read from localStorage (written by I18nProvider).
+// NOTE: Email generation ALWAYS uses English (business requirement for overseas B2B).
+// This lang only affects lead analysis AI output.
+const AI_LANG_KEY = 'aila.ai_output_lang';
+export function getAiLang(): string {
+  try { const v = localStorage.getItem(AI_LANG_KEY); if (v === '简体中文') return 'zh'; } catch {}
+  return 'en';
+}
+
 // Called when the server answers 401 so the app can fall back to the login page
 let unauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -75,7 +84,7 @@ export const api = {
   }),
   
   // Analysis
-  runAnalysis: (leadId: number) => request(`/analysis/${leadId}`, { method: 'POST' }),
+  runAnalysis: (leadId: number) => request(`/analysis/${leadId}`, { method: 'POST', body: JSON.stringify({ language: getAiLang() }) }),
   getAnalysis: (leadId: number) => request(`/analysis/${leadId}`),
   
   // Email
