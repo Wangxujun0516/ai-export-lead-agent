@@ -423,6 +423,30 @@ export const zhCN: { [key: string]: string } = {
   'set.ai_output_english': 'English (默认,海外 B2B 推荐)',
   'set.ai_output_chinese': '简体中文',
 
+  // === LAYOUT ===
+  'layout.dashboard_title': '仪表板',
+  'layout.dashboard_subtitle': '客户开发管道总览',
+  'layout.find_buyers_title': '寻找买家',
+  'layout.find_buyers_subtitle': '添加新的潜在客户到管道',
+  'layout.analysis_title': '线索分析',
+  'layout.analysis_subtitle': 'AI 驱动的买家研究与评分',
+  'layout.email_title': '邮件生成',
+  'layout.email_subtitle': '生成个性化开发邮件',
+  'layout.crm_title': '客户管理',
+  'layout.crm_subtitle': '管理和追踪所有线索',
+  'layout.settings_title': '设置',
+  'layout.settings_subtitle': '配置产品与 AI 集成',
+  'layout.mock_ai_active': 'Mock AI 模式激活',
+
+  // === SIDEBAR EXTRA ===
+  'sidebar.dev_mode': '📦 开发模式',
+  'sidebar.mock_ai_enabled': 'Mock AI 已启用',
+  'sidebar.sign_out': '退出登录',
+
+  // === LOGIN EXTRA ===
+  'login.session_validity': '会话有效期 7 天',
+  'login.secure_access': '安全访问 · HttpOnly 会话 Cookie',
+
   // === APP / COMMON ===
   'app.loading': '加载中...',
   'app.confirm': '确认',
