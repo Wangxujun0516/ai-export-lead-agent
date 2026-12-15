@@ -423,6 +423,30 @@ export const enUS: { [key: string]: string } = {
   'set.ai_output_english': 'English (default, recommended for overseas B2B)',
   'set.ai_output_chinese': '简体中文',
 
+  // === LAYOUT ===
+  'layout.dashboard_title': 'Dashboard',
+  'layout.dashboard_subtitle': 'Overview of your lead generation pipeline',
+  'layout.find_buyers_title': 'Find Buyers',
+  'layout.find_buyers_subtitle': 'Add new potential customers to your pipeline',
+  'layout.analysis_title': 'Lead Analysis',
+  'layout.analysis_subtitle': 'AI-powered buyer research and scoring',
+  'layout.email_title': 'Email Generator',
+  'layout.email_subtitle': 'Generate personalized outreach emails',
+  'layout.crm_title': 'CRM',
+  'layout.crm_subtitle': 'Manage and track all your leads',
+  'layout.settings_title': 'Settings',
+  'layout.settings_subtitle': 'Configure your product and AI integration',
+  'layout.mock_ai_active': 'Mock AI Mode Active',
+
+  // === SIDEBAR EXTRA ===
+  'sidebar.dev_mode': '📦 Development Mode',
+  'sidebar.mock_ai_enabled': 'Mock AI enabled',
+  'sidebar.sign_out': 'Sign out',
+
+  // === LOGIN EXTRA ===
+  'login.session_validity': 'Session stays valid for 7 days',
+  'login.secure_access': 'Secure access · HttpOnly session cookie',
+
   // === APP / COMMON ===
   'app.loading': 'Loading...',
   'app.confirm': 'Confirm',
