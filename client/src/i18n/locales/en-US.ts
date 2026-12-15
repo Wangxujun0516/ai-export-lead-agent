@@ -446,6 +446,7 @@ export const enUS: { [key: string]: string } = {
   // === LOGIN EXTRA ===
   'login.session_validity': 'Session stays valid for 7 days',
   'login.secure_access': 'Secure access · HttpOnly session cookie',
+  'login.password_placeholder': 'Enter your access password',
 
   // === APP / COMMON ===
   'app.loading': 'Loading...',
