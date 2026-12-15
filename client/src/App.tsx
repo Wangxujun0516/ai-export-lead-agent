@@ -10,6 +10,7 @@ import CRM from './pages/CRM';
 import Settings from './pages/Settings';
 import { api, setUnauthorizedHandler } from './api';
 import { Loader2 } from 'lucide-react';
+import { I18nProvider } from './i18n';
 
 function App() {
   // null = still checking session, false = needs login, true = authenticated
@@ -32,29 +33,33 @@ function App() {
 
   if (authed === null) {
     return (
-      <div className="min-h-screen bg-primary-900 flex items-center justify-center">
-        <Loader2 className="animate-spin text-white" size={32} />
-      </div>
+      <I18nProvider>
+        <div className="min-h-screen bg-primary-900 flex items-center justify-center">
+          <Loader2 className="animate-spin text-white" size={32} />
+        </div>
+      </I18nProvider>
     );
   }
 
   if (!authed) {
-    return <Login onSuccess={() => setAuthed(true)} />;
+    return <I18nProvider><Login onSuccess={() => setAuthed(true)} /></I18nProvider>;
   }
 
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/find-buyers" element={<FindBuyers />} />
-          <Route path="/analysis" element={<LeadAnalysis />} />
-          <Route path="/email" element={<EmailGenerator />} />
-          <Route path="/crm" element={<CRM />} />
-          <Route path="/settings" element={<Settings />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <I18nProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/find-buyers" element={<FindBuyers />} />
+            <Route path="/analysis" element={<LeadAnalysis />} />
+            <Route path="/email" element={<EmailGenerator />} />
+            <Route path="/crm" element={<CRM />} />
+            <Route path="/settings" element={<Settings />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </I18nProvider>
   );
 }
 
